@@ -1,0 +1,10 @@
+{
+    "KPlugin": {
+        "Name": "Virtualização de Som",
+        "Description": "Crie saídas e microfones virtuais e gerencie canais físicos em Pro Áudio",
+        "Icon": "audio-card",
+        "Version": "0.1.0"
+    },
+    "X-KDE-System-Settings-Parent-Category": "input-devices",
+    "X-KDE-Keywords": "áudio,som,virtual,microfone,PipeWire,Pro Áudio"
+}
