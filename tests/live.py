@@ -61,7 +61,7 @@ def session():
     for _ in range(80):
         if wp.poll() is not None:
             raise RuntimeError("WirePlumber encerrou")
-        if b"kvirt.policy" in run("pw-dump"):
+        if b"kvirt.policy" in run("pw-cli", "ls", "Metadata"):
             return
         time.sleep(0.05)
     raise TimeoutError("Política não carregada")
@@ -99,7 +99,7 @@ def signal():
     assert max(map(abs, audio[::2])) > 500 and max(map(abs, audio[1::2])) < 100, "Sinal ou canais incorretos"
 
 
-for tool in ["pipewire", "wireplumber", "pipewire-pulse", "pw-cat", "pw-link", "pw-dump", "pactl"]:
+for tool in ["pipewire", "wireplumber", "pipewire-pulse", "pw-cat", "pw-link", "pw-cli", "pactl"]:
     if not shutil.which(tool):
         skip("Ferramenta ausente: " + tool)
 with tempfile.TemporaryDirectory(prefix="kvirt-") as folder:
