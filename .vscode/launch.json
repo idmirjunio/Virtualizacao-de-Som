@@ -1,0 +1,31 @@
+{
+    "version": "0.2.0",
+    "configurations": [
+        {
+            "name": "KCM: depurar módulo",
+            "type": "cppdbg",
+            "request": "launch",
+            "preLaunchTask": "KCM: compilar Debug",
+            "program": "/usr/bin/kcmshell6",
+            "args": ["kcm_virtualizacao"],
+            "cwd": "${workspaceFolder}",
+            "environment": [
+                { "name": "QT_PLUGIN_PATH", "value": "${workspaceFolder}/build-debug/bin:${env:QT_PLUGIN_PATH}" }
+            ],
+            "MIMode": "gdb",
+            "setupCommands": [
+                { "text": "set breakpoint pending on" },
+                { "text": "-enable-pretty-printing", "ignoreFailures": true }
+            ]
+        },
+        {
+            "name": "KCM: depurar cadastro e grafo",
+            "type": "cppdbg",
+            "request": "launch",
+            "preLaunchTask": "KCM: compilar Debug",
+            "program": "${workspaceFolder}/build-debug/bin/kvirt-tests",
+            "cwd": "${workspaceFolder}/build-debug/tests",
+            "MIMode": "gdb"
+        }
+    ]
+}
