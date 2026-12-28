@@ -8,7 +8,7 @@
             "args": [
                 "-S", "${workspaceFolder}", "-B", "${workspaceFolder}/build-debug",
                 "-DCMAKE_BUILD_TYPE=Debug", "-DCMAKE_EXPORT_COMPILE_COMMANDS=ON",
-                "-DCMAKE_INSTALL_PREFIX=${env:HOME}/.local", "-DKVIRT_USER_POLICY=ON", "-DBUILD_TESTING=ON"
+                "-DCMAKE_INSTALL_PREFIX=/usr", "-DKDE_INSTALL_USE_QT_SYS_PATHS=ON", "-DKVIRT_USER_POLICY=OFF", "-DBUILD_TESTING=ON"
             ],
             "problemMatcher": []
         },
@@ -36,8 +36,8 @@
             "command": "cmake",
             "args": [
                 "-S", "${workspaceFolder}", "-B", "${workspaceFolder}/build-release",
-                "-DCMAKE_BUILD_TYPE=Release", "-DCMAKE_INSTALL_PREFIX=${env:HOME}/.local",
-                "-DKVIRT_USER_POLICY=ON", "-DBUILD_TESTING=ON"
+                "-DCMAKE_BUILD_TYPE=Release", "-DCMAKE_INSTALL_PREFIX=/usr",
+                "-DKDE_INSTALL_USE_QT_SYS_PATHS=ON", "-DKVIRT_USER_POLICY=OFF", "-DBUILD_TESTING=ON"
             ],
             "problemMatcher": []
         },
@@ -58,11 +58,11 @@
             "problemMatcher": []
         },
         {
-            "label": "KCM: instalar Release para este usuário",
+            "label": "KCM: instalar Release no sistema",
             "dependsOn": "KCM: testar Release",
             "type": "process",
-            "command": "cmake",
-            "args": ["--install", "${workspaceFolder}/build-release"],
+            "command": "pkexec",
+            "args": ["/usr/bin/cmake", "--install", "${workspaceFolder}/build-release"],
             "problemMatcher": []
         }
     ]

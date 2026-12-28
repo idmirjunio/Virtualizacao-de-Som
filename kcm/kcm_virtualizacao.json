@@ -5,6 +5,6 @@
         "Icon": "audio-card",
         "Version": "0.1.0"
     },
-    "X-KDE-System-Settings-Parent-Category": "input-devices",
-    "X-KDE-Keywords": "áudio,som,virtual,microfone,PipeWire,Pro Áudio"
+    "X-KDE-System-Settings-Parent-Category": "som20",
+    "X-KDE-Keywords": "áudio,som,Som 2.0,virtual,microfone,PipeWire,Pro Áudio"
 }
