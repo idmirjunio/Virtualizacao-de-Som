@@ -11,6 +11,8 @@ VirtualizacaoModule::VirtualizacaoModule(QObject *parent, const KPluginMetaData 
     : KQuickConfigModule(parent,meta)
 {
     setButtons(Apply);
+    controller->setParent(this);
+    connect(controller,&Kvirt::AnalysisController::refreshGraph,this,&VirtualizacaoModule::refresh);
     connect(&watcher,&QFutureWatcher<Kvirt::Result>::finished,this,&VirtualizacaoModule::finished);
     connect(&timer,&QTimer::timeout,this,&VirtualizacaoModule::refresh);
     timer.start(5000);
@@ -113,7 +115,7 @@ bool VirtualizacaoModule::approve(const QString &message)
 }
 void VirtualizacaoModule::save()
 {
-    if (!writable() || applying || !needsSave()) return;
+    if (controller->testing() || !writable() || applying || !needsSave()) return;
     timer.stop();
     QStringList changes;
     QSet<QString> before, after;
@@ -147,21 +149,33 @@ void VirtualizacaoModule::start(bool apply, bool confirmed)
 {
     if (watcher.isRunning()) previousRead = watcher.future();
     applying = apply;
+    controller->setApplying(apply);
     watcher.setFuture(QtConcurrent::run(Kvirt::inspect,saved,apply,confirmed));
     Q_EMIT statusChanged();
 }
 void VirtualizacaoModule::refresh()
 {
-    if (writable() && !busy() && !applying) start(false);
+    if (busy() || applying) return;
+    if (writable()) start(false);
+    else {
+        watcher.setFuture(QtConcurrent::run([] {
+            Kvirt::Result r;
+            r.graph = Kvirt::readGraph();
+            return r;
+        }));
+    }
 }
 void VirtualizacaoModule::finished()
 {
     auto r = watcher.result();
     applying = false;
+    controller->setApplying(false);
     if (reload) { reload = false; load(); return; }
     const auto oldRows = devices();
     const auto oldCards = cards();
     graph = r.graph;
+    controller->update(graph);
+    if (!writable()) { Q_EMIT statusChanged(); return; }
     m_pending = r.pending;
     m_notice = r.pending && !saved.bytes.isEmpty() ? i18n("Salvo, aplicação pendente. %1",r.message) : r.message;
     Q_EMIT statusChanged();
@@ -169,7 +183,7 @@ void VirtualizacaoModule::finished()
 }
 void VirtualizacaoModule::retry()
 {
-    if (!writable() || busy() || needsSave()) return;
+    if (controller->testing() || !writable() || busy() || needsSave()) return;
     try {
         const auto delta = reconcile(saved.devices,store.pending(),graph);
         if (!delta.remove.isEmpty() && !approve(i18n("Recriar ou remover nós pode interromper conexões. Continuar?"))) return;
@@ -181,7 +195,7 @@ void VirtualizacaoModule::retry()
 }
 void VirtualizacaoModule::restore()
 {
-    if (!writable() || busy() || needsSave()) return;
+    if (controller->testing() || !writable() || busy() || needsSave()) return;
     try {
         draft = store.backup().devices;
         changed();

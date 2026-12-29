@@ -1,6 +1,6 @@
 # KCM Virtualização de Som
 
-Módulo independente para criar saídas e microfones virtuais no Plasma 6. O alvo do CMake e o identificador do KDE são `kcm_virtualizacao`. A compilação e o funcionamento não dependem do Controle de Som 3.1.
+Módulo independente para criar saídas e microfones virtuais e analisar placas de som no Plasma 6. O alvo do CMake e o identificador do KDE são `kcm_virtualizacao`. A compilação e o funcionamento não dependem do Controle de Som 3.1.
 
 ## Instalar pelo VS Code
 
@@ -16,7 +16,7 @@ Use **KCM: depurar cadastro e grafo** para depurar os testes de C++ ou execute a
 
 ## Compilar pelo terminal
 
-São necessários C++20, CMake 3.22 ou posterior, ECM, Qt 6.6 ou posterior com Quick, Widgets, Concurrent e Test, KF6 CoreAddons, KCMUtils, I18n, Kirigami, GLib/GIO e WirePlumber 0.5 com Lua. Para o áudio, use PipeWire com as fábricas SPA de suporte e conversão de áudio. A sessão de teste completa também utiliza Python 3, PipeWire Pulse, `pactl`, `pw-cli`, `pw-link` e `pw-cat`.
+São necessários C++20, CMake 3.22 ou posterior, ECM, Qt 6.6 ou posterior com Quick, Quick Controls 2, Quick Dialogs, Widgets, Concurrent e Test, KF6 CoreAddons, KCMUtils, I18n, Kirigami, ALSA (libasound e cabeçalhos Linux), GLib/GIO e WirePlumber 0.5 com Lua. Para o áudio, use PipeWire com as fábricas SPA de suporte e conversão de áudio. A sessão de teste completa também utiliza Python 3, PipeWire Pulse, `pactl`, `pw-cli`, `pw-link` e `pw-cat`.
 
 O CMake prefere os cabeçalhos de desenvolvimento de WirePlumber 0.5. Em Linux com apenas a biblioteca `libwireplumber-0.5.so.0`, o projeto usa as declarações das funções públicas em `src/wpapi.h` e mantém os objetos da biblioteca opacos. A biblioteca acessa o PipeWire diretamente. Os comandos de diagnóstico externos ficam restritos aos testes.
 
@@ -30,6 +30,30 @@ pkexec /usr/bin/cmake --install "$PWD/build-release"
 ```
 
 O plugin fica em `$(qtpaths6 --plugin-dir)/plasma/kcms/systemsettings/`. O CMake instala a categoria `som20` em `/usr/share/systemsettings/categories/settings-som20.desktop`, o arquivo de menu em `/usr/share/applications/` e a política em `/usr/share/wireplumber/`. Confira o registro do módulo com `systemsettings --list | grep kcm_virtualizacao`.
+
+## Análises e Verificações
+
+Abra a segunda aba e selecione a placa física. A leitura passiva consulta o grafo local, controles ALSA em modo de leitura, `/proc/asound` e `/sys/class/sound`. Funciona sem cadastro de virtuais. Um servidor personalizado mantém o inventário local separado e bloqueia ensaios. As leituras periódicas não abrem PCMs nem pedem autorização administrativa.
+
+- **Declarado** conta conectores externos, funções de conversão analógicas e a largura que o hardware anuncia. Os modos alternativos USB não se somam.
+- **Agora** mostra os caminhos selecionados sem mute total e os canais de interfaces completas no perfil atual. Uma rota selecionada ainda depende de sinal e da conferência do conector.
+- **Confirmado** exige evidência na configuração compatível. Um traço significa desconhecido. As rotas candidatas do item 014 são estimativas. A ordem, a independência elétrica e o sincronismo exigem verificações próprias.
+
+O catálogo tem 108 itens em 12 grupos. Busque por número, pino, PCM ou canal. A revisão mostra as condições do teste. A negociação reúne 053, 056, 057 e 058. Para os testes de fluxo, selecione a largura de cada PCM e uma taxa comum. A captura exige a caixa de autorização. Use volume baixo. O ensaio abre apenas dispositivos de hardware disponíveis e não interrompe outros clientes. O botão **Parar e restaurar** acompanha a troca de abas. **Aplicar** continua exclusivo do cadastro.
+
+Em **Exportar relatório**, escolha texto ou JSON. O relatório omite respostas pessoais, séries conhecidas e caminhos pessoais. Confira o arquivo antes de compartilhá-lo. O histórico local em `$XDG_STATE_HOME/kcm_virtualizacao/analyses/` guarda resultados e mapas por placa, sem amostras de áudio. A ação de apagar o histórico fica no mesmo menu. Ela preserva eventuais registros de recuperação.
+
+### Ensaios HDA opcionais
+
+O padrão é `KVIRT_HDA_HELPER=OFF`. A opção `-DKVIRT_HDA_HELPER=ON` compila o auxiliar experimental e sua ação Polkit para instalação pelo CMake. Apenas o auxiliar usa `pkexec`. A janela e os PCMs permanecem na conta do usuário. A ação aceita um conjunto limitado de mudanças de direção, atenuação e mute em um único codec HDA PCI. Não recebe comandos, caminhos ou valores livres. Recusa pinos com polarização ou estado de saída não suportado. Retire as fontes externas antes de escolher uma direção de saída.
+
+O auxiliar registra os campos em `/run/kvirt-hda-<chave>.json` antes de escrever. Ao perder o cliente ou atingir o prazo de 12 segundos, ele tenta restaurar e reler os campos. Uma divergência ou perda de identidade mantém o registro. **Rever recuperação** exige a mesma placa e nova autorização. Não apague o arquivo para contornar uma pendência. Consulte a [documentação do kernel sobre codecs HDA](https://docs.kernel.org/sound/hd-audio/notes.html) para as diferenças entre o estado do codec e o cache do driver.
+
+### Limites da validação
+
+O catálogo descreve o critério completo de cada item. Ainda há verificações parciais. A busca de rotas usa as conexões e seleções HDA com orçamento limitado. Não esgota combinações de perfil, formato, taxa e relógio. Os itens 087 e 089 usam um retorno físico de linha 1:1. Em duas passagens separadas por 2,5 segundos, calculam o tempo até o limiar e o nível RMS relativo em dB. O atraso inclui os buffers de software. Um retorno ausente, saturado ou abaixo do ruído fica inconclusivo. Os ensaios não certificam vazamento, deriva física ou sincronismo de amostras. Os controles de microfone e a persistência no boot não são modificados.
+
+A suíte `analises-e-recuperacao` verifica a matriz 66/16/26, a topologia simulada ALC662, os mapas 8×8, USB, falhas de fluxo, frequências e retornos sintéticos, histórico e reversão em memória. `formulario` também cobre a troca de abas em 720×610 e 390×610 e a abertura dos diálogos sem iniciar ensaios. Ainda é necessária uma bancada com escuta, captura autorizada, retorno de linha e conferência dos registros HDA após interrupções. Valide também uma placa com arquitetura diferente. A simulação não comprova os resultados físicos da placa do usuário.
 
 ## Vínculos e áudio
 

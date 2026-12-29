@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<policyconfig>
+  <action id="org.kde.kvirt.hda">
+    <description>Temporarily verify HD Audio controls</description>
+    <description xml:lang="pt_BR">Verificar controles HD Audio temporariamente</description>
+    <message>Authenticate to change the selected audio controls for up to 12 seconds or restore them</message>
+    <message xml:lang="pt_BR">Autentique-se para alterar os controles selecionados por até 12 segundos ou restaurá-los</message>
+    <defaults><allow_any>no</allow_any><allow_inactive>no</allow_inactive><allow_active>auth_admin</allow_active></defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">@HDA_PROGRAM@</annotate>
+  </action>
+</policyconfig>

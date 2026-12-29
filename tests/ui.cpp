@@ -54,6 +54,53 @@ int main(int argc, char **argv)
     CHECK(click("saveDraft"));
     QTest::qWait(200);
     CHECK(kcm->needsSave() && rows().size()==1);
+    auto search = ui->findChild<QObject *>("analysisSearch");
+    auto deviceSearch = ui->findChild<QObject *>("deviceSearch");
+    auto analysis = kcm->property("analysis").value<QObject *>();
+    CHECK(search && deviceSearch && analysis && !analysis->property("testing").toBool());
+    deviceSearch->setProperty("text","Sala");
+    for (int width : {720,390}) {
+        win.resize(width,610);
+        ui->setSize(win.size());
+        CHECK(click("analysisTab"));
+        wait();
+        for (int i=0;i<100 && analysis->property("reading").toBool();++i) QTest::qWait(25);
+        auto cards = analysis->property("cards").toStringList();
+        if (!cards.isEmpty()) {
+            CHECK(analysis->property("checks").toList().size()==108);
+            for (int i=0;i<cards.size();++i) {
+                if (!cards[i].contains("PCH")) continue;
+                CHECK(QMetaObject::invokeMethod(analysis,"select",Q_ARG(int,i)));
+                QTest::qWait(350);
+            }
+        }
+        CHECK(!analysis->property("testing").toBool());
+        if (qEnvironmentVariableIsSet("KVIRT_UI_CAPTURE"))
+            win.grabWindow().save(qEnvironmentVariable("KVIRT_UI_CAPTURE")+QString("/analysis%1.png").arg(width));
+        if (!cards.isEmpty()) {
+            auto dialog = ui->findChild<QObject *>("verification");
+            CHECK(dialog);
+            for (int id : {15,50,53,28}) {
+                CHECK(QMetaObject::invokeMethod(dialog,"begin",Q_ARG(QVariant,QVariant(id))));
+                QTest::qWait(70);
+                CHECK(dialog->property("visible").toBool());
+                if (id==50 && qEnvironmentVariableIsSet("KVIRT_UI_CAPTURE"))
+                    win.grabWindow().save(qEnvironmentVariable("KVIRT_UI_CAPTURE")+QString("/review%1.png").arg(width));
+                CHECK(QMetaObject::invokeMethod(dialog,"close"));
+                CHECK(!analysis->property("testing").toBool());
+            }
+        }
+        search->setProperty("text","PCM");
+        QTest::qWait(100);
+        CHECK(click("devicesTab"));
+        CHECK(kcm->needsSave() && rows().size()==1 && deviceSearch->property("text")=="Sala");
+        CHECK(click("analysisTab") && search->property("text")=="PCM");
+        search->setProperty("text","");
+        CHECK(click("devicesTab"));
+    }
+    win.resize(720,610);
+    ui->setSize(win.size());
+    deviceSearch->setProperty("text","");
     kcm->load();
     wait();
     CHECK(rows().isEmpty() && !kcm->needsSave());

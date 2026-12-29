@@ -1,0 +1,5 @@
+add_executable(kvirt-hda main.cpp)
+target_link_libraries(kvirt-hda PRIVATE kvirt-analysis)
+configure_file(org.kde.kvirt.hda.policy.in org.kde.kvirt.hda.policy @ONLY)
+install(TARGETS kvirt-hda DESTINATION ${KDE_INSTALL_LIBEXECDIR})
+install(FILES ${CMAKE_CURRENT_BINARY_DIR}/org.kde.kvirt.hda.policy DESTINATION ${KDE_INSTALL_DATADIR}/polkit-1/actions)

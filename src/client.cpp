@@ -41,6 +41,12 @@ Card describeCard(Obj o)
 {
     Card card;
     card.key = cardKey(o);
+    card.alsaIndex = prop(o,"api.alsa.card");
+    if (card.alsaIndex.isEmpty()) card.alsaIndex = prop(o,"alsa.card");
+    card.alsaId = prop(o,"api.alsa.card.id");
+    card.busPath = prop(o,"device.bus-path");
+    card.sysPath = prop(o,"device.sysfs.path");
+    card.serial = prop(o,"device.serial");
     card.name = prop(o,"device.description");
     if (card.name.isEmpty()) card.name = prop(o,"device.name");
     card.limited = prop(o,"api.acp.pro-channels").toInt() > 0;
@@ -57,6 +63,7 @@ Card describeCard(Obj o)
             }
             wp_spa_pod_get_object(pod,&id,"available","I",&avail,nullptr);
             const auto profile = QString::fromUtf8(name);
+            card.availability.insert(profile,avail);
             card.profiles << profile + (avail==1 ? " (indisponível)" : avail==2 ? " (disponível)" : " (não informado)");
             if (profile=="pro-audio" && avail!=1) card.supportsPro = true;
         });
@@ -149,6 +156,7 @@ public:
             } else if (type==wp_device_get_type() && prop(o,"device.api")=="alsa") {
                 auto card = describeCard(o);
                 if (card.key.isEmpty()) return;
+                card.sessionId = id;
                 cardIds[id] = card.key;
                 if (graph.cards.contains(card.key)) graph.cards[card.key].conflict = true;
                 else graph.cards.insert(card.key,card);
@@ -163,6 +171,7 @@ public:
         });
         for (auto i=cardIds.cbegin(); policy && i!=cardIds.cend(); ++i) {
             auto &card = graph.cards[i.value()];
+            card.policyKnown = true;
             const auto value = wp_metadata_find(policy,i.key(),"kvirt.lock",nullptr);
             if (!value) continue;
             const auto data = QJsonDocument::fromJson(value).object();
@@ -183,12 +192,22 @@ public:
             }
             const auto key = cardIds.value(prop(o,"device.id").toUInt());
             if (key.isEmpty() || (media!="Audio/Source" && media!="Audio/Sink")) continue;
+            if (prop(o,"node.virtual")=="true" || prop(o,"stream.monitor")=="true"
+                || name.startsWith("kvirt.")) continue;
             const bool input = media=="Audio/Source";
             auto &card = graph.cards[key];
             const auto profileDevice = prop(o,"card.profile.device");
             auto &iface = card.interfaces[profileDevice];
             iface.inconsistent = !iface.label.isEmpty() || profileDevice.isEmpty() || count>1024;
             iface.label = name;
+            iface.capture = input;
+            iface.pcm = prop(o,"api.alsa.pcm.device");
+            if (iface.pcm.isEmpty()) iface.pcm = prop(o,"alsa.device");
+            iface.subdevice = prop(o,"alsa.subdevice");
+            iface.sessionId = it.key();
+            int state = 0;
+            g_object_get(o,"state",&state,nullptr);
+            iface.busy = busy.contains(it.key()) || state==3;
             iface.direction = input ? "Entradas" : "Saídas";
             iface.expected = count>1024 ? 0 : count;
             static const QRegularExpression separators("[,\\s\\[\\]\\\"]+");
@@ -238,6 +257,17 @@ public:
         return sync();
     }
 };
+}
+
+Graph readGraph()
+{
+    Graph g;
+    g.error = environmentError();
+    if (!g.error.isEmpty()) return g;
+    Session session;
+    if (session.connect() && session.sync()) return session.snapshot();
+    g.error = "Sem conexão com o PipeWire.";
+    return g;
 }
 
 Result inspect(const Revision &revision, bool apply, bool confirmed)

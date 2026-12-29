@@ -17,6 +17,9 @@ struct Interface {
     QMap<int,QString> ports;
     QStringList positions;
     bool inconsistent = false;
+    bool capture = false, busy = false;
+    QString pcm, subdevice;
+    uint sessionId = 0;
     QStringList missing() const;
 };
 struct Card {
@@ -25,6 +28,10 @@ struct Card {
     bool supportsPro = false, locked = false, conflict = false, limited = false;
     QSet<QString> expectedInterfaces;
     QMap<QString,Interface> interfaces;
+    QMap<QString,uint> availability;
+    QString alsaIndex, alsaId, busPath, sysPath, serial;
+    uint sessionId = 0;
+    bool policyKnown = false;
     QString problem() const;
     QString detail() const;
 };

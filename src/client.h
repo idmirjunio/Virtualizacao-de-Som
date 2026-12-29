@@ -8,5 +8,6 @@ struct Result {
     bool pending = false;
     bool confirmation = false;
 };
+Graph readGraph();
 Result inspect(const Revision &revision, bool apply, bool confirmed = false);
 }

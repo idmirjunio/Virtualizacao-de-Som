@@ -1,0 +1,116 @@
+#include "probe.h"
+#include "client.h"
+#include "restore.h"
+#include <KLocalizedString>
+#include <QDir>
+#include <QLockFile>
+#include <QProcess>
+#include <QStandardPaths>
+#include <QUuid>
+#include <QElapsedTimer>
+
+namespace Kvirt {
+bool needsCapture(int id) { return QList<int>{29,42,49,50,81,85,87,89}.contains(id); }
+bool optionalCapture(int id) { return QList<int>{12,53,55,56,57,58,59,88}.contains(id); }
+bool manualOnly(int id) { return QList<int>{15,17,18,20,90,91}.contains(id); }
+bool needsHelper(int id) { return QList<int>{28,29,30,44,45,46,95,96,98,99}.contains(id); }
+bool helperAvailable()
+{
+#ifdef HDA_PROGRAM
+    return QFileInfo(HDA_PROGRAM).isExecutable() && QFileInfo(HDA_PROGRAM).ownerId()==0;
+#else
+    return false;
+#endif
+}
+
+QVariantList runSession(Hardware h, Request req, std::atomic_bool &stop)
+{
+    QVariantList result;
+    const auto session = QUuid::createUuid().toString(QUuid::WithoutBraces);
+    auto record = [&](int id, State state, QString text, Proof proof=Unknown) {
+        result << observation(h,id,state,proof,needsHelper(id)?"HDA":"ALSA",text,session);
+    };
+    auto refuse = [&](QString reason) {
+        record(req.id,stop?Cancelled:Blocked,reason);
+        return result;
+    };
+    if (req.id<1 || req.id>108 || catalog()[req.id-1].mode==Mode::Automatic || manualOnly(req.id))
+        return {};
+    if (!h.block.isEmpty() || h.ambiguous || !environmentError().isEmpty() || (needsCapture(req.id) && !req.capture))
+        return refuse(i18n("Identidade ou autorização insuficiente."));
+    QLockFile lock(QStandardPaths::writableLocation(QStandardPaths::RuntimeLocation)+"/kvirt-"+h.key+".lock");
+    if (!lock.tryLock()) return refuse(i18n("Outro ensaio em curso."));
+    const bool recover = req.id==99 && QFile::exists(journal(h.key));
+    if (!recover && QFile::exists(journal(h.key))) return refuse(i18n("Rever recuperação."));
+    Hardware live;
+    AlsaInventory inventory;
+    const Graph g = readGraph();
+    for (auto device : inventory.cards(g)) if (h.sameDevice(device)) live = device;
+    if (live.session.key!=h.session.key || live.session.current!=h.session.current ||
+        live.session.sessionId!=h.session.sessionId || live.session.locked!=h.session.locked)
+        return refuse(i18n("O perfil ou a sessão mudou. Atualize a análise."));
+    if (live.index<0) return refuse(i18n("Placa removida ou substituída."));
+    inventory.inspect(live,&stop);
+    if (stop || live.config!=h.config || live.busy) return refuse(i18n("Configuração alterada ou PCM ocupado. Atualize a análise."));
+    QProcess helper;
+    const bool temporary = needsHelper(req.id);
+    const bool audio = !temporary || QList<int>{28,29,46}.contains(req.id);
+    if (temporary) {
+        if (!helperAvailable()) return refuse(i18n("Auxiliar HDA indisponível."));
+#ifdef HDA_PROGRAM
+        QString action;
+        switch (req.id) {
+        case 28: case 30: case 96: action="out"; break;
+        case 29: action="in"; break;
+        case 44: action="gain"; break;
+        case 45: action="mute"; break;
+        case 46: action="split"; break;
+        case 99: if (recover) action="recover"; break;
+        }
+        if (action.isEmpty()) return refuse(i18n("Incluído em um ensaio temporário."));
+        helper.start("/usr/bin/pkexec",{"--disable-internal-agent",HDA_PROGRAM,action,h.token,req.nodes.join(',')});
+        QElapsedTimer clock;
+        clock.start();
+        if (!helper.waitForStarted(2000)) return refuse(i18n("Não foi possível iniciar o Polkit."));
+        while (helper.state()!=QProcess::NotRunning && !helper.canReadLine() && !stop && clock.elapsed()<45000)
+            helper.waitForReadyRead(100);
+        const bool ready = helper.canReadLine() && helper.readLine()=="READY\n";
+        if (!ready || stop) {
+            helper.closeWriteChannel();
+            if (!helper.waitForFinished(14000) && helper.state()!=QProcess::NotRunning) helper.terminate();
+            if (recover && helper.exitStatus()==QProcess::NormalExit && helper.exitCode()==0 && !QFile::exists(journal(h.key))) {
+                record(99,Done,i18n("Valores originais relidos e conferidos."),Observed);
+                return result;
+            }
+            return refuse(i18n("Autorização recusada, tempo esgotado ou alteração insegura. Confira a recuperação."));
+        }
+        record(95,Done,i18n("Registro prévio verificado para %1",req.nodes.join(", ")),Observed);
+        record(96,Done,i18n("Mudança temporária conferida · %1 · %2",action,req.nodes.join(", ")),Observed);
+#endif
+    }
+    Sample sample;
+    if (audio) sample = probe(live,req,stop);
+    if (temporary) {
+        helper.closeWriteChannel();
+        bool restored = helper.waitForFinished(14000) && helper.exitStatus()==QProcess::NormalExit
+            && helper.exitCode()==0 && !QFile::exists(journal(h.key));
+        for (int id : {98,99}) record(id,restored?Done:Failed,restored?i18n("Restauração conferida."):i18n("Confira o registro de recuperação."),restored?Observed:Unknown);
+        if (!restored) return refuse(i18n("O ensaio não pôde ser validado."));
+        if (!audio && req.id!=96) record(req.id,req.id==30?Partial:Done,i18n("Alteração conferida e desfeita · %1. Outras combinações não testadas.",req.nodes.join(", ")),Observed);
+    }
+    if (audio) {
+        for (int id : QList<int>{53,56,57,58}.contains(req.id)?QList<int>{53,56,57,58}:QList<int>{req.id}) {
+            record(id,sample.state,sample.details,sample.state==Done || !sample.expected.isEmpty()?Observed:Unknown);
+            if (!sample.expected.isEmpty() || sample.verified>0) {
+                auto m = result.last().toMap();
+                m["expected"] = sample.expected;
+                m["channels"] = sample.channels;
+                m["verified"] = sample.verified;
+                m["targets"] = req.nodes;
+                result.last() = m;
+            }
+        }
+    }
+    return result;
+}
+}
