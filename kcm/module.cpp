@@ -148,6 +148,7 @@ void VirtualizacaoModule::save()
 void VirtualizacaoModule::start(bool apply, bool confirmed)
 {
     if (watcher.isRunning()) previousRead = watcher.future();
+    if (apply) retryAfterRead=false;
     applying = apply;
     controller->setApplying(apply);
     watcher.setFuture(QtConcurrent::run(Kvirt::inspect,saved,apply,confirmed));
@@ -168,6 +169,8 @@ void VirtualizacaoModule::refresh()
 void VirtualizacaoModule::finished()
 {
     auto r = watcher.result();
+    const bool retryRequested = retryAfterRead;
+    retryAfterRead = false;
     applying = false;
     controller->setApplying(false);
     if (reload) { reload = false; load(); return; }
@@ -180,10 +183,12 @@ void VirtualizacaoModule::finished()
     m_notice = r.pending && !saved.bytes.isEmpty() ? i18n("Salvo, aplicação pendente. %1",r.message) : r.message;
     Q_EMIT statusChanged();
     if (oldRows != devices() || oldCards != cards()) Q_EMIT modelChanged();
+    if (retryRequested && m_pending) retry();
 }
 void VirtualizacaoModule::retry()
 {
-    if (controller->testing() || !writable() || busy() || needsSave()) return;
+    if (controller->testing() || !writable() || applying || needsSave()) return;
+    if (busy()) { retryAfterRead=true; return; }
     try {
         const auto delta = reconcile(saved.devices,store.pending(),graph);
         if (!delta.remove.isEmpty() && !approve(i18n("Recriar ou remover nós pode interromper conexões. Continuar?"))) return;
@@ -195,7 +200,7 @@ void VirtualizacaoModule::retry()
 }
 void VirtualizacaoModule::restore()
 {
-    if (controller->testing() || !writable() || busy() || needsSave()) return;
+    if (controller->testing() || !writable() || applying || needsSave()) return;
     try {
         draft = store.backup().devices;
         changed();

@@ -5,6 +5,7 @@
 #include <QSaveFile>
 #include <QUuid>
 #include <QtConcurrentRun>
+#include <utility>
 
 namespace Kvirt {
 AnalysisController::AnalysisController(AlsaInventory source, Runner runner)
@@ -12,7 +13,8 @@ AnalysisController::AnalysisController(AlsaInventory source, Runner runner)
 {
     connect(&reader,&QFutureWatcher<Scan>::finished,this,[this]{
         readingNow = false;
-        if (queued) { queued=false; read(); return; }
+        if (queued) { queued=false; read(foregroundRead); return; }
+        foregroundRead = false;
         if (!abortRead) {
             const auto before = current();
             scan = reader.result();
@@ -38,6 +40,12 @@ AnalysisController::AnalysisController(AlsaInventory source, Runner runner)
             if (index()<0 && !wanted.isEmpty()) disconnected=true;
             if (!disconnected) wanted = current().token;
             display();
+        }
+        // A click during polling must be checked against the new inventory and
+        // the original authorization, just like a click immediately afterwards.
+        if (startAfterRead) {
+            auto resume=std::exchange(startAfterRead,{});
+            resume();
         }
         Q_EMIT changed();
     });
@@ -69,6 +77,7 @@ bool AnalysisController::pending() const
 QString AnalysisController::progress() const
 {
     if (!testing()) return {};
+    if (startAfterRead) return i18n("Conferindo a placa antes de iniciar…");
     if (running) {
         const auto &batch=*running;
         int seconds=qMax(0,batch.plan.seconds(testId)-int(batch.stepClock.elapsed()/1000));
@@ -84,11 +93,14 @@ QString AnalysisController::progress() const
 void AnalysisController::activate(bool visible)
 {
     active = visible;
-    if (visible) refresh();
+    if (visible && !testing()) {
+        read(report.rows.isEmpty());
+        Q_EMIT refreshGraph();
+    }
 }
 void AnalysisController::refresh()
 {
-    if (!testing()) { read(); Q_EMIT refreshGraph(); }
+    if (!testing()) { read(true); Q_EMIT refreshGraph(); }
 }
 void AnalysisController::select(int i)
 {
@@ -99,7 +111,7 @@ void AnalysisController::select(int i)
     scan.index = -1;
     report = {};
     notice.clear();
-    read();
+    read(true);
     Q_EMIT changed();
 }
 void AnalysisController::update(Graph value)
@@ -115,14 +127,19 @@ void AnalysisController::update(Graph value)
         }
     } else if (active) read();
 }
-void AnalysisController::read()
+void AnalysisController::read(bool foreground)
 {
-    if (testing()) return;
+    if (testId || running) return;
     if (readingNow) {
         queued = abortRead = true;
+        if (foreground && !foregroundRead) {
+            foregroundRead=true;
+            Q_EMIT changed();
+        }
         return;
     }
     readingNow = true;
+    foregroundRead = foreground;
     abortRead = false;
     reader.setFuture(QtConcurrent::run([inv=inventory,g=graph,key=wanted,lost=disconnected,stop=&abortRead] {
         Scan result;
@@ -260,8 +277,15 @@ void AnalysisController::start(int id,QString token,QVariantList selected,QStrin
     const bool scoped=token==ticket(id,true);
     const auto info = scoped?reviewProfile(id):review(id);
     if (info.isEmpty() || token!=info["token"] || !info["reason"].toString().isEmpty() || applying ||
-        testing() || readingNow || manualOnly(id) || (info.value("capture").toBool() && !consent)) {
+        testing() || refreshing() || manualOnly(id) || (info.value("capture").toBool() && !consent)) {
         notice = i18n("Ensaio bloqueado. Atualize a análise e revise a autorização.");
+        Q_EMIT changed();
+        return;
+    }
+    if (readingNow) {
+        startAfterRead=[this,id,token,selected,nodes,widths,rate,consent]{
+            start(id,token,selected,nodes,widths,rate,consent);
+        };
         Q_EMIT changed();
         return;
     }
@@ -400,7 +424,12 @@ void AnalysisController::answer(int id,QString token,QString text,bool skip,QStr
     response.clear();
     save({m});
 }
-void AnalysisController::stop() { abortTest = true; Q_EMIT changed(); }
+void AnalysisController::stop()
+{
+    startAfterRead={};
+    abortTest=true;
+    Q_EMIT changed();
+}
 void AnalysisController::exportFile(QUrl file,bool json)
 {
     if (index()<0 || !file.isLocalFile()) return;

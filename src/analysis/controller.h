@@ -27,6 +27,7 @@ class AnalysisController final : public QObject {
     Q_PROPERTY(QString message READ message NOTIFY changed)
     Q_PROPERTY(bool pending READ pending NOTIFY changed)
     Q_PROPERTY(bool reading READ reading NOTIFY changed)
+    Q_PROPERTY(bool refreshing READ refreshing NOTIFY changed)
     Q_PROPERTY(bool testing READ testing NOTIFY changed)
     Q_PROPERTY(QString sensors READ sensors NOTIFY changed)
     Q_PROPERTY(QString progress READ progress NOTIFY changed)
@@ -48,7 +49,8 @@ public:
     QString message() const { return notice; }
     bool pending() const;
     bool reading() const { return readingNow; }
-    bool testing() const { return testId>0 || running.has_value(); }
+    bool refreshing() const { return foregroundRead; }
+    bool testing() const { return startAfterRead || testId>0 || running.has_value(); }
     QString sensors() const { return current().controls.filter("Jack").join('\n'); }
     QString progress() const;
     QVariantMap batch() const { return previewBatch(false,false,{}); }
@@ -80,7 +82,7 @@ Q_SIGNALS:
 private:
     QString ticket(int id,bool scoped=false) const;
     void invalidate();
-    void read();
+    void read(bool foreground=false);
     void display();
     bool save(const QVariantList &batch);
     void launch(Request req);
@@ -108,9 +110,10 @@ private:
     bool disconnected=false;
     QSet<QString> inserted, detected;
     QFutureWatcher<Scan> reader;
+    std::function<void()> startAfterRead;
     QFutureWatcher<QVariantList> tester;
     std::atomic_bool abortRead{false}, abortTest{false};
-    bool active=false, queued=false, readingNow=false, applying=false;
+    bool active=false, queued=false, readingNow=false, foregroundRead=false, applying=false;
     int testId=0, remaining=0;
     QTimer clock;
     QVariantMap response;

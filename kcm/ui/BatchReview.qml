@@ -87,7 +87,7 @@ C.Dialog {
                     id: capture
                     objectName: "batchCapture"
                     text: i18n("Incluir testes de captura")
-                    enabled: !!review.info.captureAvailable && !review.backend.reading
+                    enabled: !!review.info.captureAvailable && !review.backend.refreshing
                     onToggled: review.info = review.preview()
                 }
                 Note {
@@ -98,7 +98,7 @@ C.Dialog {
                     id: repeatAll
                     objectName: "batchRepeat"
                     text: i18n("Refazer todos os testes")
-                    enabled: !!review.info.token && !review.info.reason && !review.backend.reading
+                    enabled: !!review.info.token && !review.info.reason && !review.backend.refreshing
                     onToggled: review.info = review.preview()
                 }
                 Kirigami.Separator { Layout.fillWidth: true; visible: !review.info.reason }
@@ -145,7 +145,7 @@ C.Dialog {
             text: i18n("Iniciar")
             highlighted: true
             enabled: !review.waiting && !review.invalidated && !!review.info.token &&
-                !review.backend.reading && !review.backend.testing && !review.info.reason && review.info.active > 0
+                !review.backend.refreshing && !review.backend.testing && !review.info.reason && review.info.active > 0
             onClicked: {
                 review.backend.startBatch(review.info.token, capture.checked, repeatAll.checked, review.scopeKey)
                 review.close()

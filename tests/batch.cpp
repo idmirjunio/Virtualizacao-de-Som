@@ -232,6 +232,62 @@ private Q_SLOTS:
         QTRY_VERIFY(!c.testing() && !c.reading());
         QCOMPARE(f.calls,QList<int>({53,88,53,88}));
     }
+    void clickDuringPoll() {
+        Fixture f;
+        f.prepare();
+        AnalysisController c(AlsaInventory(f.files.path()),f.runner());
+        c.activate(true);
+        QVERIFY(c.refreshing());
+        QTRY_VERIFY(!c.reading());
+        const auto token=c.batch()["token"].toString();
+        c.update({});
+        QVERIFY(c.reading() && !c.refreshing());
+        c.startBatch(token,false,false,{});
+        QVERIFY(c.testing() && !c.progress().isEmpty());
+        c.stop();
+        QTRY_VERIFY(!c.reading() && !c.testing());
+        QVERIFY(f.calls.isEmpty());
+
+        c.update({});
+        c.update({}); // A second pass was queued before the click.
+        c.startBatch(token,false,false,{});
+        QTRY_VERIFY(!c.reading() && !c.testing());
+        QCOMPARE(f.calls,QList<int>({53,88}));
+        const auto retry=c.previewBatch(false,true,{})["token"].toString();
+        f.write("/proc/asound/card0/pcm0p/info","name: Changed");
+        c.update({});
+        c.startBatch(retry,false,true,{});
+        QTRY_VERIFY(!c.reading() && !c.testing());
+        QCOMPARE(f.calls,QList<int>({53,88}));
+        QVERIFY(!c.message().isEmpty());
+    }
+    void individualDuringPoll() {
+        Fixture f;
+        f.prepare();
+        AnalysisController c(AlsaInventory(f.files.path()),[&](Hardware h,Request req,std::atomic_bool &,QList<PcmFormat> *){
+            f.calls << req.id;
+            return QVariantList{observation(h,req.id,Done,Observed,"ALSA","ok","single")};
+        });
+        c.activate(true);
+        QTRY_VERIFY(!c.reading());
+        const auto info=c.review(88);
+        QVariantList outputs;
+        for (auto pcm : info["pcms"].toList())
+            if (!pcm.toMap()["capture"].toBool()) outputs << pcm.toMap()["index"];
+        QCOMPARE(outputs.size(),1);
+        c.update({});
+        c.start(88,info["token"].toString(),outputs,{},{},48000,false);
+        QVERIFY(c.testing());
+        QTRY_VERIFY(!c.reading() && !c.testing());
+        QCOMPARE(f.calls,QList<int>({88}));
+        c.update({});
+        c.refresh();
+        QVERIFY(c.refreshing());
+        c.start(88,c.review(88)["token"].toString(),outputs,{},{},48000,false);
+        QVERIFY(!c.testing());
+        QTRY_VERIFY(!c.reading() && !c.refreshing());
+        QCOMPARE(f.calls,QList<int>({88}));
+    }
     void cancelAndResume() {
         Fixture f;
         f.prepare();

@@ -6,6 +6,8 @@
 #include <QQuickWindow>
 #include <QQuickItem>
 #include <QJSValue>
+#include <QPointer>
+#include <QSignalSpy>
 #include <QTemporaryDir>
 #include <QTest>
 #include <QTimer>
@@ -23,6 +25,20 @@ static QQuickItem *visibleItem(QQuickItem *parent, const QString &name)
         if (auto found=visibleItem(child,name)) return found;
     return nullptr;
 }
+
+// A passive scan can start and finish within one turn of the event loop.
+// Observe each notification so a brief disabled state cannot escape the test.
+class RefreshWatch final : public QObject {
+    Q_OBJECT
+public:
+    bool reading=false, refreshing=false;
+    QStringList toggled;
+public Q_SLOTS:
+    void sample() {
+        reading |= sender()->property("reading").toBool();
+        refreshing |= sender()->property("refreshing").toBool();
+    }
+};
 
 int main(int argc, char **argv)
 {
@@ -71,6 +87,30 @@ int main(int argc, char **argv)
     CHECK(search && deviceSearch && analysis && !analysis->property("testing").toBool());
     auto visible = [&](const char *name){ return visibleItem(win.contentItem(),name); };
     auto idle = [&]{ return !analysis->property("reading").toBool() && !kcm->property("busy").toBool(); };
+    auto stableDuringRefresh = [&](const QStringList &buttons, bool scan=true){
+        CHECK(QTest::qWaitFor(idle,2500));
+        CHECK(analysis->property("refreshing").isValid());
+        RefreshWatch watch;
+        CHECK(QObject::connect(analysis,SIGNAL(changed()),&watch,SLOT(sample())));
+        QSignalSpy status(kcm.get(),SIGNAL(statusChanged()));
+        QList<QPointer<QQuickItem>> original;
+        for (const auto &name : buttons) {
+            auto item=visibleItem(win.contentItem(),name);
+            CHECK(item && item->isEnabled());
+            original << item;
+            QObject::connect(item,&QQuickItem::enabledChanged,&watch,[&watch,name]{ watch.toggled << name; });
+        }
+        // Same entry point as the five-second timer. No user-initiated analysis or audio test.
+        CHECK(QMetaObject::invokeMethod(kcm.get(),"refresh"));
+        CHECK(QTest::qWaitFor([&]{return (scan ? watch.reading : status.size()>=2) && idle();},2500));
+        CHECK(!watch.refreshing);
+        if (!watch.toggled.isEmpty()) qCritical() << "Botões que piscaram" << watch.toggled;
+        CHECK(watch.toggled.isEmpty());
+        for (int i=0;i<buttons.size();++i)
+            CHECK(original[i] && visibleItem(win.contentItem(),buttons[i])==original[i]);
+        return 0;
+    };
+    CHECK(stableDuringRefresh({"refreshDevices","addDevice"},false)==0);
     auto snapshot = [&](const QString &name){
         if (!qEnvironmentVariableIsSet("KVIRT_UI_CAPTURE")) return;
         QTest::qWait(80);
@@ -92,6 +132,7 @@ int main(int argc, char **argv)
         const auto preview=info.toMap();
         CHECK(preview.contains("scoped") && preview.value("scoped").toBool()==scoped);
         CHECK(start->isEnabled()==(preview.value("active").toInt()>0 && preview.value("reason").toString().isEmpty()));
+        if (!scoped && repeat->isEnabled()) CHECK(stableDuringRefresh({"batchRepeat"})==0);
         snapshot(initial?"batch-initial":scoped?"batch-profile":"batch");
         // Exercise opt-in and cancellation only. Opening another review must reset both boxes.
         for (auto option : {capture,repeat}) {
@@ -129,6 +170,7 @@ int main(int argc, char **argv)
         snapshot("analysis");
         if (!cards.isEmpty()) {
             CHECK(!visible("analysisSearch") && !visible("manualSearch"));
+            CHECK(stableDuringRefresh({"runTests","updateAnalysis"})==0);
             CHECK(reviewBatch(false)==0);
             CHECK(visible("manualTests") && click("manualTests"));
             auto manual=visible("manualSearch"), list=visible("manualList");
@@ -136,7 +178,12 @@ int main(int argc, char **argv)
             snapshot("manual");
             CHECK(manual->setProperty("text","015"));
             CHECK(QTest::qWaitFor([&]{return list->property("count").toInt()==1 && visible("manualStep15") && idle();},2000));
-            CHECK(QMetaObject::invokeMethod(visible("manualStep15"),"click"));
+            auto step=visible("manualStep15");
+            step->forceActiveFocus();
+            QSignalSpy focus(step,&QQuickItem::focusChanged);
+            CHECK(stableDuringRefresh({"manualStep15","updateAnalysis"})==0);
+            CHECK(step->hasFocus() && focus.isEmpty() && manual->property("text")=="015");
+            CHECK(QMetaObject::invokeMethod(step,"click"));
             auto dialog = ui->findChild<QObject *>("verification");
             CHECK(dialog && dialog->property("visible").toBool() && dialog->property("writing").toBool());
             CHECK(QMetaObject::invokeMethod(dialog,"close"));
@@ -160,6 +207,7 @@ int main(int argc, char **argv)
         }
         CHECK(click("retaskTab"));
         QTest::qWait(250);
+        CHECK(stableDuringRefresh({"updateRetask"})==0);
         auto plan=analysis->property("retask").toMap();
         if (!cards.isEmpty() && plan["outputs"].toStringList().contains("Surround 5.1")) {
             const int profile=plan["outputs"].toStringList().indexOf("Surround 5.1");
@@ -252,3 +300,5 @@ int main(int argc, char **argv)
     ui->setParentItem(nullptr);
     return 0;
 }
+
+#include "ui.moc"

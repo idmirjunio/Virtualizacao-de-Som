@@ -13,6 +13,7 @@ class VirtualizacaoModule final : public KQuickConfigModule
     Q_PROPERTY(QVariantList cards READ cards NOTIFY modelChanged)
     Q_PROPERTY(QString notice READ notice NOTIFY statusChanged)
     Q_PROPERTY(bool busy READ busy NOTIFY statusChanged)
+    Q_PROPERTY(bool applying READ isApplying NOTIFY statusChanged)
     Q_PROPERTY(bool writable READ writable NOTIFY statusChanged)
     Q_PROPERTY(bool pending READ pending NOTIFY statusChanged)
 public:
@@ -23,6 +24,7 @@ public:
     QVariantList cards() const;
     QString notice() const { return m_notice; }
     bool busy() const { return watcher.isRunning(); }
+    bool isApplying() const { return applying; }
     bool writable() const { return m_writable; }
     bool pending() const { return m_pending; }
     Q_INVOKABLE QString edit(QString uuid, QString name, bool mic, int channels, QStringList cards);
@@ -51,4 +53,5 @@ private:
     QTimer timer;
     QString m_notice;
     bool m_writable = false, m_pending = false, applying = false, reload = false;
+    bool retryAfterRead = false;
 };

@@ -71,7 +71,7 @@ C.Dialog {
             Note { text: dialog.info.id === 20 ? kcm.analysis.sensors : "" }
             C.Button {
                 visible: dialog.info.id === 20
-                enabled: !kcm.analysis.reading
+                enabled: !kcm.analysis.refreshing
                 text: i18n("Ler sensores")
                 onClicked: kcm.analysis.refresh()
             }
@@ -175,7 +175,7 @@ C.Dialog {
             id: submit
             text: dialog.writing ? i18n("Registrar") : i18n("Iniciar")
             enabled: dialog.writing ? response.text.trim().length > 0 :
-                !dialog.info.reason && !dialog.overLimit && !kcm.analysis.reading && authorize.checked &&
+                !dialog.info.reason && !dialog.overLimit && !kcm.analysis.refreshing && authorize.checked &&
                 (!consent.visible || consent.checked) && (!dialog.info.pcm || dialog.selected.length > 0) &&
                 (!dialog.info.nodes?.length || dialog.targets.length > 0)
             onClicked: {

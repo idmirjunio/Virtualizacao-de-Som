@@ -76,8 +76,9 @@ ColumnLayout {
         }
         ActionButton {
             text: view.compact ? i18n("Atualizar") : i18n("Atualizar análise")
+            objectName: "updateAnalysis"
             icon.name: "view-refresh"
-            enabled: !view.backend.reading && !view.backend.testing
+            enabled: !view.backend.refreshing && !view.backend.testing
             onClicked: view.backend.refresh()
         }
         ActionButton {
@@ -97,7 +98,7 @@ ColumnLayout {
     C.ProgressBar {
         Layout.fillWidth: true
         Layout.preferredHeight: 3
-        indeterminate: view.backend.reading
+        indeterminate: view.backend.refreshing
         opacity: indeterminate ? 1 : 0
     }
     Kirigami.PlaceholderMessage {
@@ -105,7 +106,7 @@ ColumnLayout {
         Layout.fillWidth: true
         Layout.fillHeight: true
         icon.name: "audio-card"
-        text: view.backend.reading ? i18n("Lendo a placa…") : view.backend.cards.length ? i18n("Selecione uma placa física") : i18n("Nenhuma placa física")
+        text: view.backend.refreshing ? i18n("Lendo a placa…") : view.backend.cards.length ? i18n("Selecione uma placa física") : i18n("Nenhuma placa física")
         explanation: i18n("Conecte uma placa ALSA e atualize a análise.")
     }
     C.Button {
@@ -171,7 +172,7 @@ ColumnLayout {
                 Paragraph { font.bold: true; text: entry.title || "" }
                 C.Button {
                     visible: !passive
-                    enabled: view.ready && !view.backend.reading
+                    enabled: view.ready && !view.backend.refreshing
                     text: i18n("Revisar…")
                     onClicked: view.profileTest(modelData)
                 }
@@ -367,7 +368,7 @@ ColumnLayout {
                     }
                     C.Button {
                         objectName: "manualStep" + task.modelData
-                        enabled: view.ready && !view.backend.reading
+                        enabled: view.ready && !view.backend.refreshing
                         text: i18n("Revisar…")
                         Accessible.name: i18n("Revisar %1", task.entry.title || "")
                         onClicked: view.verify(task.modelData)

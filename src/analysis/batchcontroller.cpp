@@ -19,9 +19,14 @@ void AnalysisController::startBatch(QString token,bool capture,bool repeat,QStri
 {
     const auto plan=planBatch(current(),history,planner,capture,repeat,scopeKey);
     const auto preview=plan.preview(ticket(0,!scopeKey.isEmpty()),capture,repeat);
-    if (testing() || readingNow || applying || !plan.reason.isEmpty() || plan.stages.isEmpty() ||
+    if (testing() || refreshing() || applying || !plan.reason.isEmpty() || plan.stages.isEmpty() ||
         token!=preview.value("token").toString()) {
         notice=i18n("A revisão perdeu a validade. Atualize a análise e confira o lote.");
+        Q_EMIT changed();
+        return;
+    }
+    if (readingNow) {
+        startAfterRead=[this,token,capture,repeat,scopeKey]{ startBatch(token,capture,repeat,scopeKey); };
         Q_EMIT changed();
         return;
     }

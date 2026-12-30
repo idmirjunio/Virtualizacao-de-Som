@@ -83,9 +83,10 @@ Item {
                 onActivated: index => view.backend.select(index)
             }
             C.ToolButton {
+                objectName: "updateRetask"
                 icon.name: "view-refresh"
                 text: i18n("Atualizar")
-                enabled: !view.backend.reading && !view.backend.testing
+                enabled: !view.backend.refreshing && !view.backend.testing
                 onClicked: view.backend.refresh()
             }
         }
@@ -94,7 +95,7 @@ Item {
             Layout.fillWidth: true
             Layout.fillHeight: true
             icon.name: "audio-card"
-            text: view.backend.reading ? i18n("Lendo a placa…") : view.backend.index >= 0 ?
+            text: view.backend.refreshing ? i18n("Lendo a placa…") : view.backend.index >= 0 ?
                 i18n("Identidade da placa em conflito") : i18n("Escolha uma placa física")
             explanation: view.backend.cards.length ? i18n("Confira o dispositivo e o barramento antes de continuar.") :
                 i18n("Conecte uma placa ALSA e atualize o inventário.")
@@ -329,7 +330,7 @@ Item {
                     objectName: "retaskTrial"
                     visible: !!view.plan.pins?.length && !!view.plan.pending?.includes(30)
                     text: i18n("Ensaiar direções…")
-                    enabled: !view.backend.testing && !view.backend.reading && !!view.plan.pending?.includes(30)
+                    enabled: !view.backend.testing && !view.backend.refreshing && !!view.plan.pending?.includes(30)
                     onClicked: view.test(30)
                 }
             }

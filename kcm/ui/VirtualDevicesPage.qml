@@ -16,12 +16,13 @@ ColumnLayout {
             placeholderText: i18n("Buscar dispositivos")
         }
         QQC2.ToolButton {
+            objectName: "refreshDevices"
             icon.name: "view-refresh"
             text: i18n("Atualizar")
             display: page.width < 610 ? QQC2.AbstractButton.IconOnly : QQC2.AbstractButton.TextBesideIcon
             QQC2.ToolTip.text: text
             QQC2.ToolTip.visible: hovered
-            enabled: !kcm.busy
+            enabled: !kcm.applying
             onClicked: kcm.refresh()
         }
         QQC2.Button {
@@ -31,7 +32,7 @@ ColumnLayout {
             QQC2.ToolTip.visible: hovered
             icon.name: "list-add"
             text: i18n("Adicionar dispositivo")
-            enabled: kcm.writable && !kcm.busy
+            enabled: kcm.writable && !kcm.applying
             onClicked: editor.begin(null)
         }
     }
@@ -49,7 +50,7 @@ ColumnLayout {
         RowLayout {
             visible: kcm.pending && kcm.writable
             Layout.alignment: Qt.AlignHCenter
-            enabled: !kcm.busy && !kcm.needsSave && !kcm.analysis.testing
+            enabled: !kcm.applying && !kcm.needsSave && !kcm.analysis.testing
             QQC2.Button {
                 text: i18n("Tentar novamente")
                 onClicked: kcm.retry()
@@ -109,7 +110,7 @@ ColumnLayout {
                             }
                             QQC2.Switch {
                                 checked: row.modelData.active
-                                enabled: kcm.writable && !kcm.busy
+                                enabled: kcm.writable && !kcm.applying
                                 Accessible.name: i18n("Ativar %1", row.modelData.name)
                                 onClicked: kcm.enable(row.modelData.uuid, checked)
                             }
@@ -119,7 +120,7 @@ ColumnLayout {
                                 display: page.width < 610 ? QQC2.AbstractButton.IconOnly : QQC2.AbstractButton.TextBesideIcon
                                 QQC2.ToolTip.text: text
                                 QQC2.ToolTip.visible: hovered
-                                enabled: !kcm.busy
+                                enabled: !kcm.applying
                                 onClicked: editor.begin(row.modelData)
                             }
                             QQC2.ToolButton {
@@ -128,7 +129,7 @@ ColumnLayout {
                                 display: page.width < 610 ? QQC2.AbstractButton.IconOnly : QQC2.AbstractButton.TextBesideIcon
                                 QQC2.ToolTip.text: text
                                 QQC2.ToolTip.visible: hovered
-                                enabled: kcm.writable && !kcm.busy
+                                enabled: kcm.writable && !kcm.applying
                                 onClicked: {
                                     removeDialog.uuid = row.modelData.uuid
                                     removeDialog.open()
