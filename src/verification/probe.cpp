@@ -164,6 +164,35 @@ int routeCount(const Topology &t,const QList<Progress> &flows,const QStringList 
 }
 
 namespace {
+constexpr snd_pcm_format_t pcmFormats[] {
+    SND_PCM_FORMAT_S16_LE,SND_PCM_FORMAT_S32_LE,SND_PCM_FORMAT_S24_LE,SND_PCM_FORMAT_S24_3LE
+};
+
+// Validate the entire selection before opening even the first device.
+QString selectionProblem(const Hardware &h,const Request &req,bool negotiation)
+{
+    if (req.batch && (catalog()[req.id-1].mode!=Mode::Authorized || needsHelper(req.id)))
+        return i18n("Esta etapa exige uma revisão individual.");
+    QSet<QPair<int,bool>> seen;
+    bool input=false,output=false;
+    for (int index : req.selected) {
+        const auto &p=h.pcms[index]; // probeLimit already checked bounds.
+        if (p.capture && !req.capture) return i18n("Captura não autorizada.");
+        if (p.status!="closed") return i18n("PCM ocupado. Tente de novo quando estiver livre.");
+        if (!req.batch) continue;
+        if (!req.widths.contains(index) || seen.contains({p.device,p.capture}))
+            return i18n("Seleção de PCMs ou canais inválida.");
+        seen.insert({p.device,p.capture});
+        (p.capture?input:output)=true;
+        if (!negotiation && std::none_of(std::begin(pcmFormats),std::end(pcmFormats),[&](auto f){
+            return req.formats.value(index)==QLatin1String(snd_pcm_format_name(f));
+        })) return i18n("Formato não negociado para o PCM selecionado.");
+    }
+    if (req.batch && req.id==50 && !(input && output)) return i18n("Selecione os dois sentidos necessários.");
+    if (req.batch && (req.id==55 || req.id==59) && seen.size()<2) return i18n("São necessários dois fluxos distintos.");
+    return {};
+}
+
 struct Stream {
     snd_pcm_t *handle = nullptr;
     int channels = 0, rate = 0, device = 0, base = 0;
@@ -173,6 +202,15 @@ struct Stream {
     QList<SignalProbe> meters;
     QList<ReturnProbe> returns;
     ~Stream() { if (handle) { snd_pcm_drop(handle); snd_pcm_close(handle); } }
+    int channelRange(unsigned &minimum,unsigned &maximum) const
+    {
+        snd_pcm_hw_params_t *params;
+        snd_pcm_hw_params_alloca(&params);
+        int code=snd_pcm_hw_params_any(handle,params);
+        if (code<0) return code;
+        code=snd_pcm_hw_params_get_channels_min(params,&minimum);
+        return code<0?code:snd_pcm_hw_params_get_channels_max(params,&maximum);
+    }
     int configure(int width, int hz, snd_pcm_format_t format, QString &description)
     {
         if (!block.resize(width,snd_pcm_format_physical_width(format)/8,snd_pcm_format_width(format))) return -EOVERFLOW;
@@ -236,9 +274,10 @@ struct Stream {
 };
 Sample failure(int code)
 {
+    if (code==-ENODEV || code==-ENOENT || code==-ENXIO) return {Blocked,i18n("Placa ou PCM desconectado.")};
     if (code==-EACCES || code==-EPERM) return {Blocked,i18n("Acesso ALSA recusado.")};
     if (code==-EBUSY) return {Blocked,i18n("PCM ocupado. Tente de novo quando estiver livre.")};
-    if (code==-EINVAL) return {Partial,i18n("Combinação recusada pelo driver.")};
+    if (code==-EINVAL || code==-EOPNOTSUPP) return {Partial,i18n("Combinação recusada pelo driver.")};
     return {Failed,i18n("Fluxo interrompido · %1",QString::fromLocal8Bit(snd_strerror(code)))};
 }
 }
@@ -249,67 +288,79 @@ Sample probe(const Hardware &h, const Request &req, std::atomic_bool &stop)
         return {Blocked,i18n("Selecione os PCMs e o formato.")};
     if (auto limit=probeLimit(h,req); !limit.isEmpty()) return {Blocked,limit};
     const bool negotiation = QList<int>{53,56,57,58}.contains(req.id);
+    if (auto error=selectionProblem(h,req,negotiation); !error.isEmpty()) return {Blocked,error};
     const bool duplex = req.id==50 || req.id==89 || req.id==87;
     const bool guided = catalog()[req.id-1].mode==Mode::Guided;
     std::vector<std::unique_ptr<Stream>> streams;
+    QList<PcmFormat> formats;
     QStringList details;
     int outputs = 0;
     bool complete=true;
     for (auto index : req.selected) {
         if (stop) return {Cancelled,i18n("Cancelado")};
-        if (index<0 || index>=h.pcms.size()) return {Blocked,i18n("PCM inválido.")};
         const auto &p = h.pcms[index];
-        if (p.capture && !req.capture) return {Blocked,i18n("Captura não autorizada.")};
-        if (p.status!="closed") return failure(-EBUSY);
-        auto &s = *streams.emplace_back(std::make_unique<Stream>());
+        // Capability discovery closes this handle before opening the next one.
+        // Only flow tests retain the handles to check concurrent operation.
+        auto stream=std::make_unique<Stream>();
+        auto &s=*stream;
         s.device = p.device;
         s.capture = p.capture;
         s.base = outputs;
         auto name = QString("hw:%1,%2,%3").arg(h.index).arg(p.device).arg(p.sub).toLatin1();
         int code = snd_pcm_open(&s.handle,name,p.capture?SND_PCM_STREAM_CAPTURE:SND_PCM_STREAM_PLAYBACK,
             SND_PCM_NONBLOCK|SND_PCM_NO_AUTO_RESAMPLE|SND_PCM_NO_AUTO_CHANNELS|SND_PCM_NO_AUTO_FORMAT|SND_PCM_NO_SOFTVOL);
-        if (code<0) return failure(code);
-        bool valid = false;
-        for (auto &device : AlsaInventory().cards({})) valid |= h.sameDevice(device);
-        if (!valid) return {Blocked,i18n("Placa substituída ou desconectada.")};
+        if (code>=0) {
+            bool valid = false;
+            for (auto &device : AlsaInventory().cards({})) valid |= h.sameDevice(device);
+            if (!valid) return {Blocked,i18n("Placa substituída ou desconectada.")};
+        }
         QString tuple;
         const int wanted=req.widths.value(index,2);
-        snd_pcm_hw_params_t *params;
-        snd_pcm_hw_params_alloca(&params);
         unsigned minWidth=1,maxWidth=0;
-        if ((code=snd_pcm_hw_params_any(s.handle,params))<0 ||
-            (code=snd_pcm_hw_params_get_channels_min(params,&minWidth))<0 ||
-            (code=snd_pcm_hw_params_get_channels_max(params,&maxWidth))<0) return failure(code);
-        if (minWidth>probeBudget) return {Blocked,i18n("Teste indisponível · largura mínima do PCM acima do limite da sonda.")};
+        if (code>=0) code=s.channelRange(minWidth,maxWidth);
+        if (code<0 || minWidth>probeBudget) {
+            const auto error=code<0?failure(code):Sample{Blocked,i18n("Teste indisponível · largura mínima do PCM acima do limite da sonda.")};
+            if (!req.batch || !negotiation || (code<0 && error.state!=Partial)) return error;
+            details << p.label()+" · "+error.details;
+            complete=false;
+            continue;
+        }
         if (negotiation) {
             QSet<int> widths{1,2,4,6,8,9,16,32,64,int(minWidth),int(qMin(maxWidth,unsigned(probeBudget))),wanted};
             bool accepted=false;
             auto ordered=widths.values();
             std::sort(ordered.begin(),ordered.end());
-            for (int width : ordered) if (unsigned(width)>=minWidth && unsigned(width)<=maxWidth)
-                for (int rate : {44100,48000,96000})
-                for (auto format : {SND_PCM_FORMAT_S16_LE,SND_PCM_FORMAT_S24_3LE,SND_PCM_FORMAT_S24_LE,SND_PCM_FORMAT_S32_LE}) {
+            for (int width : ordered) if (width>0 && unsigned(width)>=minWidth && unsigned(width)<=maxWidth)
+                for (int rate : {48000,44100,96000})
+                for (auto format : pcmFormats) {
                     if (stop) return {Cancelled,details.join("\n")};
                     code = s.configure(width,rate,format,tuple);
                     if (code>=0) {
                         details << tuple;
-                        accepted |= width==wanted && rate==req.rate;
-                        snd_pcm_hw_free(s.handle);
-                    } else if (code!=-EINVAL) return failure(code);
+                        formats << PcmFormat{index,width,rate,QString::fromLatin1(snd_pcm_format_name(format))};
+                        accepted |= req.batch?(req.route.isEmpty() || width==wanted):(width==wanted && rate==req.rate);
+                        if ((code=snd_pcm_hw_free(s.handle))<0) return failure(code);
+                    } else if (code!=-EINVAL && code!=-EOPNOTSUPP) return failure(code);
                 }
             complete &= accepted;
-            if (!accepted) details << i18n("PCM %1 · largura ou taxa solicitada não comprovada.",p.device);
+            if (!accepted) details << p.label()+" · "+i18n("Nenhuma combinação compatível foi comprovada.");
             continue;
         }
-        for (auto format : {SND_PCM_FORMAT_S16_LE,SND_PCM_FORMAT_S32_LE,SND_PCM_FORMAT_S24_LE,SND_PCM_FORMAT_S24_3LE}) {
+        code=-EINVAL;
+        for (auto format : pcmFormats) {
+            if (stop) return {Cancelled,i18n("Cancelado")};
+            if (req.batch && req.formats.value(index)!=QLatin1String(snd_pcm_format_name(format))) continue;
             code=s.configure(wanted,req.rate,format,tuple);
-            if (code!=-EINVAL) break;
+            if (code>=0) formats << PcmFormat{index,wanted,req.rate,QString::fromLatin1(snd_pcm_format_name(format))};
+            if (code!=-EINVAL && code!=-EOPNOTSUPP) break;
         }
         if (code<0) return failure(code);
         if (!s.capture) outputs+=s.channels;
         details << tuple;
+        streams.push_back(std::move(stream));
     }
-    if (negotiation) return details.isEmpty()?failure(-EINVAL):Sample{complete?Done:Partial,details.join("\n")};
+    if (stop) return {Cancelled,i18n("Cancelado")};
+    if (negotiation) return {complete?Done:Partial,details.join("\n"),{},0,0,std::move(formats)};
     bool hasInput = std::any_of(streams.begin(),streams.end(),[](const auto &s){return s->capture;});
     if ((duplex && !outputs) || (needsCapture(req.id) && !hasInput)) return {Blocked,i18n("Selecione os dois sentidos necessários.")};
     if (guided && !needsCapture(req.id) && !outputs) return {Blocked,i18n("Confira o número de saídas.")};
@@ -334,6 +385,7 @@ Sample probe(const Hardware &h, const Request &req, std::atomic_bool &stop)
     }
     QList<Progress> progress;
     for (auto &s : streams) {
+        if (stop) return {Cancelled,i18n("Cancelado")};
         progress << Progress{s->device,s->capture,s->channels,-1,-1,false};
         if (s->capture) {
             int code = snd_pcm_start(s->handle);
@@ -415,6 +467,6 @@ Sample probe(const Hardware &h, const Request &req, std::atomic_bool &stop)
         } else details << i18n("Sinais ausentes, repetidos ou sem frequência dominante.");
     }
     if (loopback || req.id==59) return {Partial,details.join("\n")};
-    return {guided?Partial:Done,details.join("\n"),expected.join(","),outputs,verified};
+    return {guided?Partial:Done,details.join("\n"),expected.join(","),outputs,verified,std::move(formats)};
 }
 }

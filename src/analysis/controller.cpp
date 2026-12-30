@@ -7,7 +7,8 @@
 #include <QtConcurrentRun>
 
 namespace Kvirt {
-AnalysisController::AnalysisController(AlsaInventory source) : inventory(std::move(source))
+AnalysisController::AnalysisController(AlsaInventory source, Runner runner)
+    : inventory(std::move(source)), run(std::move(runner))
 {
     connect(&reader,&QFutureWatcher<Scan>::finished,this,[this]{
         readingNow = false;
@@ -15,10 +16,11 @@ AnalysisController::AnalysisController(AlsaInventory source) : inventory(std::mo
         if (!abortRead) {
             const auto before = current();
             scan = reader.result();
-            if (before.token!=current().token || before.config!=current().config ||
+            if (before.token!=current().token || before.config!=current().config || before.session.key!=current().session.key ||
                 before.session.sessionId!=current().session.sessionId || before.ambiguous!=current().ambiguous ||
                 before.session.locked!=current().session.locked || before.index!=current().index) {
                 ++generation;
+                lastBatch.clear();
                 response.clear();
             }
             if (before.token!=current().token) {
@@ -41,7 +43,10 @@ AnalysisController::AnalysisController(AlsaInventory source) : inventory(std::mo
     });
     connect(&tester,&QFutureWatcher<QVariantList>::finished,this,&AnalysisController::finished);
     connect(&clock,&QTimer::timeout,this,[this]{
-        if (--remaining<=0) stop();
+        if (--remaining<=0) {
+            notice=i18n("Tempo esgotado. Testes interrompidos.");
+            stop();
+        }
         Q_EMIT changed();
     });
 }
@@ -64,6 +69,15 @@ bool AnalysisController::pending() const
 QString AnalysisController::progress() const
 {
     if (!testing()) return {};
+    if (running) {
+        const auto &batch=*running;
+        int seconds=qMax(0,batch.plan.seconds(testId)-int(batch.stepClock.elapsed()/1000));
+        for (int i=batch.index+1;i<batch.plan.stages.size();++i)
+            seconds+=batch.plan.seconds(batch.plan.stages[i]);
+        return i18n("%1 · Etapa %2 de %3 · %4 · %5",current().name,batch.index+1,
+            batch.plan.stages.size(),stepName(testId),abortTest || !seconds ? i18n("Encerrando") :
+            i18n("Cerca de %1 s restantes",qMax(1,seconds)));
+    }
     return i18n("%1 · %2 · até %3 s · %4",current().name,catalog()[testId-1].name,qMax(remaining,0),
         abortTest?i18n("Encerrando"):i18n("Mantenha o volume baixo e aguarde."));
 }
@@ -94,7 +108,11 @@ void AnalysisController::update(Graph value)
     if (testing()) {
         const auto card = current().session;
         if (!card.key.isEmpty() && (graph.cards.value(card.key).current!=card.current ||
-            graph.cards.value(card.key).sessionId!=card.sessionId || graph.cards.value(card.key).conflict)) stop();
+            graph.cards.value(card.key).sessionId!=card.sessionId || graph.cards.value(card.key).conflict ||
+            graph.cards.value(card.key).locked!=card.locked)) {
+            notice=i18n("A placa ou a sessão mudou. Atualize a análise.");
+            stop();
+        }
     } else if (active) read();
 }
 void AnalysisController::read()
@@ -122,7 +140,8 @@ void AnalysisController::display()
     if (index()<0) { report={}; invalidate(); return; }
     auto h = current();
     EvidenceStore store(h);
-    report = evaluate(h,store.history,store.profiles);
+    history=store.history;
+    report = evaluate(h,history,store.profiles);
     const auto previous = planner.view();
     planner.update(h,report,store.history);
     if (previous!=planner.view()) Q_EMIT retaskChanged();
@@ -137,6 +156,8 @@ void AnalysisController::invalidate()
 {
     ++generation;
     response.clear();
+    history.clear();
+    lastBatch.clear();
     planner.reset();
     Q_EMIT retaskChanged();
 }
@@ -276,20 +297,33 @@ void AnalysisController::start(int id,QString token,QVariantList selected,QStrin
     notice.clear();
     remaining = needsHelper(id)?58:qMax(12,6+durationMs(id,outputs)/1000);
     clock.start(1000);
-    tester.setFuture(QtConcurrent::run([h=current(),req,stop=&abortTest]{return runSession(h,req,*stop);}));
+    lastBatch.clear();
+    launch(req);
+}
+void AnalysisController::launch(Request req)
+{
+    tester.setFuture(QtConcurrent::run([h=current(),req,stop=&abortTest,runner=run]{
+        QList<PcmFormat> formats;
+        auto results=runner(h,req,*stop,&formats);
+        tagResults(h,req,formats,results);
+        return results;
+    }));
     Q_EMIT changed();
 }
-void AnalysisController::save(const QVariantList &batch)
+bool AnalysisController::save(const QVariantList &batch)
 {
     EvidenceStore store(current());
     store.history << batch;
-    if (!store.save()) notice = i18n("Não foi possível salvar a evidência.");
+    const bool saved=store.save();
+    if (!saved) notice = i18n("Não foi possível salvar a evidência.");
     else display();
     Q_EMIT changed();
+    return saved;
 }
 void AnalysisController::finished()
 {
     auto results = tester.result();
+    if (running) { finishStep(results); return; }
     const int id = testId;
     testId = 0;
     clock.stop();
@@ -382,7 +416,15 @@ void AnalysisController::clear()
     inserted.clear();
     detected.clear();
     EvidenceStore store(current());
-    notice = store.clear()?i18n("Histórico apagado."):i18n("Não foi possível apagar.");
+    if (!store.clear()) {
+        notice=i18n("Não foi possível apagar.");
+        Q_EMIT changed();
+        return;
+    }
+    ++generation;
+    history.clear();
+    lastBatch.clear();
+    notice=i18n("Histórico apagado.");
     report = evaluate(current(),{},{});
     planner.update(current(),report,{});
     Q_EMIT retaskChanged();

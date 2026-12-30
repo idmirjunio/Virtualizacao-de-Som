@@ -1,4 +1,5 @@
 #include "evidence.h"
+#include "batch.h"
 #include "verification/restore.h"
 #include <QFile>
 #include <KLocalizedString>
@@ -251,6 +252,8 @@ Report evaluate(const Hardware &h, const QVariantList &history, const QVariantMa
     partial << 78 << 105;
     add(108,i18n("As colunas mostram capacidades do driver, portas do perfil atual e provas físicas na mesma configuração. Consulte 014 para as rotas e 099 para a restauração."),i18n("Consolidação"),Estimated);
     const auto statuses = states(), labels = modes();
+    const bool hasInputs=std::any_of(h.pcms.cbegin(),h.pcms.cend(),[](const Pcm &p){ return p.capture; });
+    const bool hasOutputs=std::any_of(h.pcms.cbegin(),h.pcms.cend(),[](const Pcm &p){ return !p.capture; });
     const QStringList levels{i18n("Desconhecido"),i18n("Declarado"),i18n("Estimado"),i18n("Observado em execução"),i18n("Confirmado fisicamente")};
     const QSet<int> specific{16,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36,37,38,39,40,92,93,94,97};
     for (auto &check : catalog()) {
@@ -275,6 +278,12 @@ Report evaluate(const Hardware &h, const QVariantList &history, const QVariantMa
         row["evidence"] = levels.value(row["proof"].toInt());
         row["title"] = QString("%1 · ").arg(id,3,10,QChar('0'))+check.name;
         row["mode"] = labels[int(check.mode)];
+        const bool interactive=check.mode==Mode::Guided || QList<int>{30,44,45,96}.contains(id);
+        row["interactive"]=interactive;
+        row["batchable"]=batchable(id);
+        const bool wantsOutput=check.mode==Mode::Guided && !manualOnly(id) && (!needsCapture(id) || id==87 || id==89);
+        row["manualAvailable"]=interactive && row["state"].toInt()!=Inapplicable && (!needsHelper(id) || hda) &&
+            (!needsCapture(id) || hasInputs) && (!wantsOutput || hasOutputs);
         row["group"] = check.group;
         row["stage"] = check.stage;
         row["condition"] = row["state"].toInt()==Stale ? i18n("Configuração anterior") :

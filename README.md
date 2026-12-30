@@ -33,13 +33,25 @@ O plugin fica em `$(qtpaths6 --plugin-dir)/plasma/kcms/systemsettings/`. O CMake
 
 ## Análises e Verificações
 
-Abra a segunda aba e selecione a placa física. A leitura passiva consulta o grafo local, controles ALSA em modo de leitura, `/proc/asound` e `/sys/class/sound`. Funciona sem cadastro de virtuais. Um servidor personalizado mantém o inventário local separado e bloqueia ensaios. As leituras periódicas não abrem PCMs nem pedem autorização administrativa.
+Selecione uma placa física na segunda aba. O resumo mostra os canais de saída e de entrada, os pares estéreo confirmados e as verificações pendentes. Quando falta uma leitura atual, a tela identifica os valores declarados pela placa. As 66 leituras e análises passivas se atualizam automaticamente, mesmo sem cadastro de virtuais. Elas consultam o grafo local, os controles ALSA, `/proc/asound` e `/sys/class/sound`. Abrir a aba ou atualizar o inventário não abre PCMs nem pede autorização administrativa.
+
+### Testar tudo
+
+1. Clique em **Testar tudo** para atualizar a placa e revisar as etapas, a duração estimada e os dispositivos. Se houver áudio em uso, pause os aplicativos e atualize a análise. Um servidor personalizado ou uma recuperação pendente também bloqueia os ensaios.
+2. Marque **Incluir testes de captura** se quiser examinar as entradas. A opção começa desmarcada em cada revisão. O KCM não grava amostras de áudio. Por padrão, o lote reaproveita resultados válidos da mesma placa, configuração, direção, canais e rota. **Refazer todos os testes** repete as verificações compatíveis com a seleção.
+3. **Iniciar** autoriza o lote uma vez. O progresso e o botão **Parar e restaurar** continuam visíveis ao trocar de aba. Cada etapa salva seus resultados, inclusive quando uma etapa posterior falha. Para retomar, revise o lote novamente.
+
+O lote cobre até nove itens em seis etapas. Uma única negociação verifica canais, taxas, profundidade e formatos (053, 056–058). O KCM escolhe os parâmetros por PCM e uma taxa comum entre 48, 44,1 e 96 kHz. Em seguida testa, quando aplicável, conversores simultâneos (012), reprodução e captura juntas (050), concorrência de PCMs (055), sincronismo (059) e estabilidade (088). Os fluxos de saída são silenciosos. A comparação de avanço dos fluxos no item 059 é parcial e pode voltar a aparecer como pendência.
+
+### Verificações manuais e detalhes
+
+Em **Verificações manuais**, escolha uma etapa por vez para escuta, conferência de conectores ou alterações temporárias de hardware. Use volume baixo. O lote não inicia verificações guiadas nem aciona o auxiliar HDA. **Aplicar** continua exclusivo do cadastro.
+
+Em **Ver detalhes**, consulte o último lote e o catálogo de 108 itens em 12 grupos. Busque por número, pino, PCM ou canal e use **Revisar etapa** para um teste individual. A tabela técnica separa as três fontes de informação.
 
 - **Declarado** conta conectores externos, funções de conversão analógicas e a largura que o hardware anuncia. Os modos alternativos USB não se somam.
 - **Agora** mostra os caminhos selecionados sem mute total e os canais de interfaces completas no perfil atual. Uma rota selecionada ainda depende de sinal e da conferência do conector.
 - **Confirmado** exige evidência na configuração compatível. Um traço significa desconhecido. As rotas candidatas do item 014 são estimativas. A ordem, a independência elétrica e o sincronismo exigem verificações próprias.
-
-O catálogo tem 108 itens em 12 grupos. Busque por número, pino, PCM ou canal. A revisão mostra as condições do teste. A negociação reúne 053, 056, 057 e 058. Para os testes de fluxo, selecione a largura de cada PCM e uma taxa comum. A captura exige a caixa de autorização. Use volume baixo. O ensaio abre apenas dispositivos de hardware disponíveis e não interrompe outros clientes. O botão **Parar e restaurar** acompanha a troca de abas. **Aplicar** continua exclusivo do cadastro.
 
 Em **Exportar relatório**, escolha texto ou JSON. O relatório omite respostas pessoais, séries conhecidas e caminhos pessoais. Confira o arquivo antes de compartilhá-lo. O histórico local em `$XDG_STATE_HOME/kcm_virtualizacao/analyses/` guarda resultados e mapas por placa, sem amostras de áudio. A ação de apagar o histórico fica no mesmo menu. Ela preserva eventuais registros de recuperação.
 
@@ -53,7 +65,7 @@ O auxiliar registra os campos em `/run/kvirt-hda-<chave>.json` antes de escrever
 
 O catálogo descreve o critério completo de cada item. Ainda há verificações parciais. A busca de rotas usa as conexões e seleções HDA com orçamento limitado. Não esgota combinações de perfil, formato, taxa e relógio. Os itens 087 e 089 usam um retorno físico de linha 1:1. Em duas passagens separadas por pelo menos 2,5 segundos, conforme a quantidade de canais, calculam o tempo até o limiar e o nível RMS relativo em dB. O atraso inclui os buffers de software. Um retorno ausente, saturado ou abaixo do ruído fica inconclusivo. Os ensaios não certificam vazamento, deriva física ou sincronismo de amostras. Os controles de microfone e a persistência no boot não são modificados.
 
-A suíte `analises-e-recuperacao` verifica a matriz 66/16/26, a topologia simulada ALC662, os mapas 8×8, as variantes de 5.1, a remoção da placa, os buffers de 9 e 64 canais, USB, falhas de fluxo, frequências e retornos sintéticos, histórico e reversão em memória. `formulario` também cobre a troca de abas em 720×610 e 390×610 e a abertura dos diálogos sem iniciar ensaios. Ainda é necessária uma bancada com escuta, captura autorizada, retorno de linha e conferência dos registros HDA após interrupções. Valide também uma placa com arquitetura diferente. A simulação não comprova os resultados físicos da placa do usuário.
+A suíte `lotes-de-analise` simula negociação, consentimento, falhas, cancelamento, retomada e validade dos resultados por perfil. A suíte `analises-e-recuperacao` verifica a matriz 66/16/26, a topologia simulada ALC662, os mapas 8×8, as variantes de 5.1, a remoção da placa, os buffers de 9 e 64 canais, USB, falhas de fluxo, frequências e retornos sintéticos, histórico e reversão em memória. `formulario` também cobre a troca de abas em 720×610 e 390×610 e a abertura dos diálogos sem iniciar ensaios. Ainda é necessária uma bancada com escuta, captura autorizada, retorno de linha e conferência dos registros HDA após interrupções. Valide também uma placa com arquitetura diferente. A simulação não comprova os resultados físicos da placa do usuário.
 
 ## Retask
 
@@ -61,7 +73,7 @@ Na terceira aba, selecione a placa física e combine **Reprodução** e **Captur
 
 - **Anunciado** indica canais descritos pelo PipeWire ou pela interface USB. Sem um mapa físico, os canais ainda aparecem e os contatos ficam **A identificar**.
 - **Calculado** indica uma proposta baseada nas rotas HDA. Compare as ligações antes de conectar os cabos. Jacks que repetem um par de canais não aumentam o número de sinais independentes. Três pares em vários PCMs ainda exigem comprovação da ordem, da simultaneidade e do sincronismo.
-- **Ver análises necessárias** mostra as pendências da seleção. Ao voltar, a ligação continua selecionada. Os resultados de cada direção valem para a placa, configuração e rota examinadas. A conferência guiada permite registrar os contatos na ordem dos canais.
+- **Ver análises necessárias** mostra as pendências da seleção. Nesse modo, **Testar tudo** usa somente os PCMs e canais da ligação escolhida. Se o perfil inclui entradas, a revisão exige autorização de captura. Ao voltar, a ligação continua selecionada. Os resultados de cada direção valem para a placa, configuração e rota examinadas. A conferência guiada permite registrar os contatos na ordem dos canais.
 
 Revise os PCMs, os pinos e o sentido de cada sinal antes de autorizar um ensaio. A captura exige consentimento próprio. O ensaio 030 usa o auxiliar HDA opcional para testar direções temporárias, inclusive misturando entradas e saídas. O auxiliar restaura e confere o estado anterior. O KCM não mantém o arranjo ativo na sessão nem o reaplica no próximo login.
 

@@ -10,9 +10,11 @@ ColumnLayout {
     signal profileTest(int id)
     signal returnToMap()
     property string scopeKey: ""
+    property string section: "summary"
     readonly property var plan: backend.retask
     readonly property bool scoped: scopeKey.length > 0 && plan.key === scopeKey
     onScopedChanged: if (!scoped) scopeKey = ""
+    readonly property bool general: view.results.length > 0 && !scoped
     Layout.minimumWidth: 0
     Layout.minimumHeight: 0
     Layout.leftMargin: Kirigami.Units.smallSpacing
@@ -22,6 +24,12 @@ ColumnLayout {
     readonly property bool compact: width < 590
     readonly property bool ready: backend.index >= 0 && !backend.testing
     readonly property var results: backend.checks
+    // The catalogue exposes numeric State values along with the localized labels.
+    readonly property int completed: 2
+    readonly property var manual: results.filter(r => r.manualAvailable)
+    readonly property int manualCount: manual.filter(r => r.state !== completed).length
+    readonly property var batch: backend.batch
+    readonly property var lastBatch: backend.batchResult
     readonly property var matching: results.filter(function(row) {
         const term = search.text.trim().toLowerCase()
         return (!mode.currentIndex || row.mode === mode.currentText)
@@ -29,12 +37,11 @@ ColumnLayout {
             && (!state.currentIndex || row.status === state.currentText)
             && (!term || [row.title, row.answer, row.criterion].join(" ").toLowerCase().includes(term))
     })
-    function choose(guided) {
-        const list = results.filter(r => r.mode === backend.modes[guided ? 2 : 1])
-        choice.ids = list.map(r => r.id)
-        choices.model = list.map(r => r.title)
-        choices.currentIndex = 0
-        choice.open()
+    function navigate(destination) {
+        section = destination
+        if (section === "manual") manualSearch.forceActiveFocus()
+        else if (section === "details") search.forceActiveFocus()
+        else runTests.forceActiveFocus()
     }
     function exportTo(json) {
         file.json = json
@@ -43,6 +50,7 @@ ColumnLayout {
     }
     component Paragraph: C.Label {
         Layout.fillWidth: true
+        Layout.minimumWidth: 0
         textFormat: Text.PlainText
         wrapMode: Text.Wrap
     }
@@ -100,6 +108,23 @@ ColumnLayout {
         text: view.backend.reading ? i18n("Lendo a placa…") : view.backend.cards.length ? i18n("Selecione uma placa física") : i18n("Nenhuma placa física")
         explanation: i18n("Conecte uma placa ALSA e atualize a análise.")
     }
+    C.Button {
+        text: i18n("Rever recuperação")
+        icon.name: "dialog-warning"
+        visible: view.backend.pending
+        enabled: view.ready
+        onClicked: view.verify(99)
+    }
+    Paragraph {
+        visible: !!text && !view.backend.testing
+        font.bold: true
+        text: view.backend.message
+        maximumLineCount: 3
+        elide: Text.ElideRight
+        C.ToolTip.text: text
+        C.ToolTip.visible: truncated && noticeHover.hovered
+        HoverHandler { id: noticeHover }
+    }
     RowLayout {
         visible: view.scoped
         C.Button {
@@ -108,14 +133,25 @@ ColumnLayout {
             text: i18n("Voltar ao Retask")
             onClicked: view.returnToMap()
         }
-        Paragraph {
-            text: i18n("%1 pendências do perfil", view.plan.pending?.length || 0)
-            font.bold: true
+        Item { Layout.fillWidth: true }
+        C.Button {
+            objectName: "runProfileTests"
+            text: i18n("Testar tudo")
+            icon.name: "media-playback-start"
+            highlighted: true
+            enabled: view.ready
+            onClicked: review.begin(view.scopeKey)
         }
     }
     Paragraph {
         visible: view.scoped
-        text: view.backend.message || i18n("As leituras são automáticas. Revise cada ensaio antes de iniciar.")
+        text: i18n("%1 pendências do perfil", view.plan.pending?.length || 0)
+        font.bold: true
+    }
+    Paragraph {
+        visible: view.scoped && !view.backend.testing
+        text: view.lastBatch.scopeKey === view.scopeKey && view.lastBatch.summary ||
+            i18n("O lote cobre apenas as pendências automáticas desta ligação.")
     }
     ListView {
         objectName: "profileRequirements"
@@ -149,79 +185,218 @@ ColumnLayout {
         }
     }
     C.ScrollView {
+        id: summary
+        objectName: "analysisSummary"
+        visible: view.general && view.section === "summary"
+        Layout.fillWidth: true
+        Layout.fillHeight: true
+        leftPadding: Kirigami.Units.largeSpacing
+        rightPadding: Kirigami.Units.largeSpacing
+        bottomPadding: Kirigami.Units.largeSpacing
+        contentWidth: availableWidth
+        ColumnLayout {
+            width: summary.availableWidth
+            spacing: Kirigami.Units.largeSpacing
+            Kirigami.Heading {
+                level: 2
+                font.bold: true
+                text: i18n("Resumo da placa")
+            }
+            C.Frame {
+                Layout.fillWidth: true
+                verticalPadding: Kirigami.Units.largeSpacing
+                GridLayout {
+                    anchors.fill: parent
+                    columns: summary.availableWidth < 330 ? 1 : 3
+                    columnSpacing: Kirigami.Units.mediumSpacing
+                    Repeater {
+                        model: [i18n("Canais de saída"), i18n("Canais de entrada"), i18n("Pares estéreo")]
+                        delegate: ColumnLayout {
+                            id: metric
+                            required property int index
+                            required property string modelData
+                            readonly property var dataRow: view.backend.metrics[[3, 4, 6][index]] || ({})
+                            readonly property bool stereo: index === 2
+                            readonly property bool now: Number(dataRow.current) > 0
+                            readonly property string value: view.countText(stereo ? dataRow.confirmed :
+                                now ? dataRow.current : dataRow.declared)
+                            Layout.fillWidth: true
+                            Layout.fillHeight: true
+                            Layout.preferredWidth: 1
+                            spacing: Kirigami.Units.smallSpacing
+                            Paragraph {
+                                text: metric.modelData
+                                horizontalAlignment: Text.AlignHCenter
+                                font.bold: true
+                            }
+                            Kirigami.Heading {
+                                Layout.alignment: Qt.AlignHCenter
+                                level: 1
+                                font.bold: true
+                                text: metric.value
+                            }
+                            Paragraph {
+                                horizontalAlignment: Text.AlignHCenter
+                                opacity: 0.8
+                                text: metric.value === "—" ? i18n("A confirmar") :
+                                    metric.stereo ? i18n("Confirmados") : metric.now ?
+                                    i18n("Disponíveis") : i18n("Declarados")
+                            }
+                        }
+                    }
+                }
+            }
+            C.Button {
+                id: runTests
+                objectName: "runTests"
+                Layout.alignment: Qt.AlignHCenter
+                Layout.minimumWidth: 10 * Kirigami.Units.gridUnit
+                Layout.minimumHeight: 2 * Kirigami.Units.gridUnit
+                Layout.topMargin: Kirigami.Units.mediumSpacing
+                text: i18n("Testar tudo")
+                font.bold: true
+                icon.name: "media-playback-start"
+                highlighted: true
+                enabled: view.ready
+                onClicked: review.begin("")
+            }
+            Paragraph {
+                horizontalAlignment: Text.AlignHCenter
+                visible: !view.backend.testing
+                text: view.batch.reason || view.batch.limitation || (view.batch.active ?
+                    i18n("Revise os testes pendentes e autorize todos de uma vez.") :
+                    i18n("Os testes desta seleção estão em dia. Você pode refazê-los se quiser."))
+            }
+            Kirigami.Separator { Layout.fillWidth: true }
+            Kirigami.Heading {
+                level: 2
+                font.bold: true
+                text: i18n("Resultados")
+            }
+            Paragraph {
+                visible: !!text && !view.backend.testing
+                font.bold: true
+                text: !view.lastBatch.scopeKey && view.lastBatch.summary || ""
+            }
+            GridLayout {
+                Layout.fillWidth: true
+                columns: 2
+                rowSpacing: Kirigami.Units.mediumSpacing
+                Paragraph { text: i18n("Análises concluídas") }
+                C.Label { text: view.results.filter(r => r.state === view.completed).length; font.bold: true }
+                Paragraph { text: i18n("Testes automáticos pendentes") }
+                C.Label { text: view.batch.reason ? "—" : (view.batch.active || 0); font.bold: true }
+                Paragraph { text: i18n("Verificações manuais pendentes") }
+                C.Label { text: view.manualCount; font.bold: true }
+            }
+            GridLayout {
+                Layout.fillWidth: true
+                Layout.topMargin: Kirigami.Units.mediumSpacing
+                columns: summary.availableWidth < 345 ? 1 : 2
+                C.Button {
+                    objectName: "manualTests"
+                    Layout.fillWidth: true
+                    text: i18n("Verificações manuais")
+                    icon.name: "tools-wizard"
+                    onClicked: view.navigate("manual")
+                }
+                C.Button {
+                    objectName: "analysisDetails"
+                    Layout.fillWidth: true
+                    text: i18n("Ver detalhes")
+                    icon.name: "view-list-details"
+                    onClicked: view.navigate("details")
+                }
+            }
+        }
+    }
+    RowLayout {
+        visible: view.general && view.section !== "summary"
+        C.Button {
+            objectName: "analysisBack"
+            text: i18n("Voltar ao resumo")
+            icon.name: "go-previous"
+            onClicked: view.navigate("summary")
+        }
+        Item { Layout.fillWidth: true }
+        C.ToolButton {
+            text: view.section === "manual" ? i18n("Ver detalhes") : i18n("Verificações manuais")
+            onClicked: view.navigate(view.section === "manual" ? "details" : "manual")
+        }
+    }
+    ColumnLayout {
+        visible: view.general && view.section === "manual"
+        Layout.fillWidth: true
+        Layout.fillHeight: true
+        Kirigami.Heading {
+            level: 3
+            text: i18n("Verificações manuais")
+        }
+        Paragraph { text: i18n("Escolha uma etapa para conferir os cabos, ouvir sinais ou revisar alterações temporárias.") }
+        Kirigami.SearchField {
+            id: manualSearch
+            objectName: "manualSearch"
+            Layout.fillWidth: true
+            placeholderText: i18n("Buscar verificação por nome ou número")
+        }
+        ListView {
+            id: manualList
+            objectName: "manualList"
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            clip: true
+            reuseItems: true
+            C.ScrollBar.vertical: C.ScrollBar {}
+            readonly property string term: manualSearch.text.trim().toLowerCase()
+            readonly property var matches: view.manual.filter(r => !term ||
+                [r.title, r.criterion].join(" ").toLowerCase().includes(term))
+            readonly property var orderedIds: matches.filter(r => r.state !== view.completed)
+                .concat(matches.filter(r => r.state === view.completed)).map(r => r.id)
+            onOrderedIdsChanged: if (orderedIds.join() !== (model || []).join()) model = orderedIds
+            model: []
+            delegate: ColumnLayout {
+                id: task
+                required property int modelData
+                readonly property var entry: view.results[modelData - 1] || ({})
+                width: ListView.view.width - Kirigami.Units.largeSpacing
+                RowLayout {
+                    Layout.fillWidth: true
+                    Paragraph {
+                        font.bold: true
+                        text: task.entry.title || ""
+                    }
+                    C.Button {
+                        objectName: "manualStep" + task.modelData
+                        enabled: view.ready && !view.backend.reading
+                        text: i18n("Revisar…")
+                        Accessible.name: i18n("Revisar %1", task.entry.title || "")
+                        onClicked: view.verify(task.modelData)
+                    }
+                }
+                Paragraph {
+                    opacity: 0.8
+                    text: [task.entry.status, task.entry.criterion].join(" · ")
+                }
+                Kirigami.Separator { Layout.fillWidth: true }
+            }
+            Kirigami.PlaceholderMessage {
+                visible: manualList.count === 0
+                anchors.centerIn: parent
+                width: parent.width
+                text: i18n("Nenhuma verificação encontrada")
+            }
+        }
+    }
+    C.ScrollView {
         id: scroll
         objectName: "analysisScroll"
-        visible: view.results.length > 0 && !view.scoped
+        visible: view.general && view.section === "details"
         Layout.fillWidth: true
         Layout.fillHeight: true
         contentWidth: availableWidth
         ColumnLayout {
             width: scroll.availableWidth
             spacing: Kirigami.Units.smallSpacing
-            Paragraph { text: view.backend.status }
-            C.Button {
-                text: i18n("Rever recuperação")
-                icon.name: "dialog-warning"
-                visible: view.backend.pending
-                onClicked: view.verify(99)
-            }
-            Paragraph {
-                visible: text.length > 0
-                font.bold: true
-                text: view.backend.message
-            }
-            C.Frame {
-                Layout.fillWidth: true
-                GridLayout {
-                    anchors.fill: parent
-                    columns: scroll.availableWidth < 360 ? 1 : 4
-                    rowSpacing: 3
-                    Repeater {
-                        model: parent.columns === 1 ? [] : [i18n("Recurso"), i18n("Declarado"), i18n("Agora"), i18n("Confirmado")]
-                        delegate: Paragraph {
-                            required property string modelData
-                            font.bold: true
-                            text: modelData
-                        }
-                    }
-                    Repeater {
-                        model: parent.columns === 1 ? view.backend.metrics.length : view.backend.metrics.length * 4
-                        delegate: Paragraph {
-                            required property int index
-                            readonly property bool stacked: scroll.availableWidth < 360
-                            readonly property var metric: view.backend.metrics[stacked ? index : Math.floor(index / 4)]
-                            font.bold: !stacked && index % 4 === 0
-                            text: !metric ? "" : stacked ? metric.name + "  ·  " + metric.values :
-                                [metric.name, view.countText(metric.declared), view.countText(metric.current), view.countText(metric.confirmed)][index % 4]
-                        }
-                    }
-                }
-            }
-            Paragraph {
-                text: i18n("— indica um dado desconhecido. A última coluna exige confirmação conjunta.")
-                opacity: 0.8
-            }
-            Paragraph {
-                opacity: 0.8
-                text: view.results.length ? view.results[13].answer.split("\n")[0] : ""
-            }
-            GridLayout {
-                columns: view.compact ? 1 : 2
-                C.Button {
-                    objectName: "runTests"
-                    text: i18n("Executar testes…")
-                    icon.name: "media-playback-start"
-                    enabled: view.ready
-                    onClicked: view.choose(false)
-                }
-                C.Button {
-                    text: i18n("Iniciar verificação guiada…")
-                    icon.name: "tools-wizard"
-                    enabled: view.ready
-                    onClicked: view.choose(true)
-                }
-            }
-            Kirigami.Separator { Layout.fillWidth: true }
             RowLayout {
                 Kirigami.SearchField {
                     id: search
@@ -229,7 +404,7 @@ ColumnLayout {
                     Layout.fillWidth: true
                     placeholderText: i18n("Buscar análise, pino, PCM ou canal")
                 }
-                C.Label { text: view.matching.length + " / 108" }
+                C.Label { text: view.matching.length + " / " + view.results.length }
             }
             GridLayout {
                 columns: view.compact ? 1 : 3
@@ -252,6 +427,53 @@ ColumnLayout {
                     Accessible.name: i18n("Situação")
                     model: [i18n("Todas as situações")].concat(Array.from(view.backend.states))
                 }
+            }
+            ColumnLayout {
+                Layout.fillWidth: true
+                visible: !search.text.trim() && !mode.currentIndex && !group.currentIndex && !state.currentIndex
+                Paragraph { text: view.backend.status }
+                Paragraph {
+                    visible: !!text && !view.backend.testing
+                    font.bold: true
+                    text: view.lastBatch.summary || ""
+                }
+                Paragraph { visible: !!text && !view.backend.testing; text: (view.lastBatch.details || []).join("\n") }
+                C.Frame {
+                    Layout.fillWidth: true
+                    GridLayout {
+                        anchors.fill: parent
+                        columns: scroll.availableWidth < 360 ? 1 : 4
+                        rowSpacing: 3
+                        Repeater {
+                            model: parent.columns === 1 ? [] : [i18n("Recurso"), i18n("Declarado"), i18n("Agora"), i18n("Confirmado")]
+                            delegate: Paragraph {
+                                required property string modelData
+                                font.bold: true
+                                text: modelData
+                            }
+                        }
+                        Repeater {
+                            model: parent.columns === 1 ? view.backend.metrics.length : view.backend.metrics.length * 4
+                            delegate: Paragraph {
+                                required property int index
+                                readonly property bool stacked: scroll.availableWidth < 360
+                                readonly property var metric: view.backend.metrics[stacked ? index : Math.floor(index / 4)]
+                                font.bold: !stacked && index % 4 === 0
+                                text: !metric ? "" : stacked ? metric.name + "  ·  " + metric.values :
+                                    [metric.name, view.countText(metric.declared), view.countText(metric.current), view.countText(metric.confirmed)][index % 4]
+                            }
+                        }
+                    }
+                }
+                Paragraph {
+                    text: i18n("— indica um dado desconhecido. A última coluna exige confirmação conjunta.")
+                    opacity: 0.8
+                }
+                Paragraph {
+                    opacity: 0.8
+                    text: view.results.length ? view.results[13].answer.split("\n")[0] : ""
+                }
+                Kirigami.Separator { Layout.fillWidth: true }
             }
             Paragraph { visible: !view.matching.length; text: i18n("Nenhum resultado para estes filtros.") }
             Repeater {
@@ -306,7 +528,7 @@ ColumnLayout {
                             Paragraph { visible: detail.checked; text: line.row.answer || "" }
                             Paragraph { visible: detail.checked; text: line.row.criterion || ""; opacity: 0.8 }
                             C.Button {
-                                visible: detail.checked && line.row.mode !== view.backend.modes[0]
+                                visible: detail.checked && (!!line.row.interactive || !!line.row.batchable)
                                 enabled: view.ready
                                 text: i18n("Revisar etapa…")
                                 onClicked: view.verify(line.modelData)
@@ -318,17 +540,7 @@ ColumnLayout {
             }
         }
     }
-    C.Dialog {
-        id: choice
-        property var ids: []
-        modal: true
-        anchors.centerIn: parent
-        width: Math.min(view.width - 12, 490)
-        title: i18n("Escolha o objetivo")
-        standardButtons: C.Dialog.Ok | C.Dialog.Cancel
-        C.ComboBox { id: choices; width: parent.width; Accessible.name: choice.title }
-        onAccepted: view.verify(ids[choices.currentIndex])
-    }
+    BatchReview { id: review }
     C.Dialog {
         id: erase
         modal: true

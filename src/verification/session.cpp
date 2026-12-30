@@ -53,8 +53,9 @@ bool helperAvailable()
 #endif
 }
 
-QVariantList runSession(Hardware h, Request req, std::atomic_bool &stop)
+QVariantList runSession(Hardware h, Request req, std::atomic_bool &stop, QList<PcmFormat> *negotiated)
 {
+    if (negotiated) negotiated->clear();
     QVariantList result;
     const auto session = QUuid::createUuid().toString(QUuid::WithoutBraces);
     auto record = [&](int id, State state, QString text, Proof proof=Unknown) {
@@ -72,6 +73,9 @@ QVariantList runSession(Hardware h, Request req, std::atomic_bool &stop)
     };
     if (req.id<1 || req.id>108 || catalog()[req.id-1].mode==Mode::Automatic || manualOnly(req.id))
         return {};
+    if (stop) return refuse(i18n("Cancelado"));
+    if (req.batch && (catalog()[req.id-1].mode!=Mode::Authorized || needsHelper(req.id)))
+        return refuse(i18n("Esta etapa exige uma revisão individual."));
     if (!h.block.isEmpty() || h.ambiguous || !environmentError().isEmpty() || (needsCapture(req.id) && !req.capture))
         return refuse(i18n("Identidade ou autorização insuficiente."));
     QLockFile lock(QStandardPaths::writableLocation(QStandardPaths::RuntimeLocation)+"/kvirt-"+h.key+".lock");
@@ -82,12 +86,20 @@ QVariantList runSession(Hardware h, Request req, std::atomic_bool &stop)
     AlsaInventory inventory;
     const Graph g = readGraph();
     for (auto device : inventory.cards(g)) if (h.sameDevice(device)) live = device;
+    if (live.index<0 || !live.block.isEmpty()) return refuse(i18n("Placa removida ou substituída."));
     if (live.session.key!=h.session.key || live.session.current!=h.session.current ||
         live.session.sessionId!=h.session.sessionId || live.session.locked!=h.session.locked)
         return refuse(i18n("O perfil ou a sessão mudou. Atualize a análise."));
-    if (live.index<0) return refuse(i18n("Placa removida ou substituída."));
     inventory.inspect(live,&stop);
-    if (stop || live.config!=h.config || live.busy) return refuse(i18n("Configuração alterada ou PCM ocupado. Atualize a análise."));
+    if (stop) return refuse(i18n("Cancelado"));
+    if (live.config!=h.config || live.busy) return refuse(i18n("Configuração alterada ou PCM ocupado. Atualize a análise."));
+    for (int index : req.selected) {
+        if (index<0 || index>=h.pcms.size() || index>=live.pcms.size())
+            return refuse(i18n("PCM inválido."));
+        const auto &before=h.pcms[index], &now=live.pcms[index];
+        if (before.device!=now.device || before.sub!=now.sub || before.capture!=now.capture ||
+            (now.capture && !req.capture)) return refuse(i18n("Seleção alterada ou captura não autorizada."));
+    }
     if (req.id==30 && !validatePins(live,req.nodes,req.capture))
         return refuse(i18n("Direções inválidas, conflitantes ou sem autorização de captura."));
     QProcess helper;
@@ -129,6 +141,7 @@ QVariantList runSession(Hardware h, Request req, std::atomic_bool &stop)
     }
     Sample sample;
     if (audio) sample = probe(live,req,stop);
+    if (negotiated) *negotiated=std::move(sample.formats);
     if (temporary) {
         helper.closeWriteChannel();
         bool restored = helper.waitForFinished(14000) && helper.exitStatus()==QProcess::NormalExit

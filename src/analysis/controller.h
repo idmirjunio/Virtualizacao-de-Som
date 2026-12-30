@@ -1,9 +1,11 @@
 #pragma once
-#include "verification/probe.h"
-#include "retask.h"
+#include "batch.h"
+#include <QElapsedTimer>
 #include <QFutureWatcher>
 #include <QTimer>
 #include <QUrl>
+#include <functional>
+#include <optional>
 
 namespace Kvirt {
 struct Scan {
@@ -28,8 +30,12 @@ class AnalysisController final : public QObject {
     Q_PROPERTY(bool testing READ testing NOTIFY changed)
     Q_PROPERTY(QString sensors READ sensors NOTIFY changed)
     Q_PROPERTY(QString progress READ progress NOTIFY changed)
+    Q_PROPERTY(QVariantMap batch READ batch NOTIFY changed)
+    Q_PROPERTY(QVariantMap batchResult READ batchResult NOTIFY changed)
+    Q_PROPERTY(double batchProgress READ batchProgress NOTIFY changed)
 public:
-    explicit AnalysisController(AlsaInventory source=AlsaInventory{});
+    using Runner=std::function<QVariantList(Hardware,Request,std::atomic_bool &,QList<PcmFormat> *)>;
+    explicit AnalysisController(AlsaInventory source=AlsaInventory{}, Runner runner=runSession);
     ~AnalysisController() override;
     QStringList cards() const;
     int index() const { return scan.index; }
@@ -42,9 +48,14 @@ public:
     QString message() const { return notice; }
     bool pending() const;
     bool reading() const { return readingNow; }
-    bool testing() const { return testId>0; }
+    bool testing() const { return testId>0 || running.has_value(); }
     QString sensors() const { return current().controls.filter("Jack").join('\n'); }
     QString progress() const;
+    QVariantMap batch() const { return previewBatch(false,false,{}); }
+    QVariantMap batchResult() const { return lastBatch; }
+    double batchProgress() const;
+    Q_INVOKABLE QVariantMap previewBatch(bool capture,bool repeat,QString scopeKey) const;
+    Q_INVOKABLE void startBatch(QString token,bool capture,bool repeat,QString scopeKey);
     void update(Graph graph);
     void setApplying(bool value) { applying = value; }
     QVariantMap retask() const { return planner.view(); }
@@ -71,10 +82,23 @@ private:
     void invalidate();
     void read();
     void display();
-    void save(const QVariantList &batch);
+    bool save(const QVariantList &batch);
+    void launch(Request req);
+    void nextStep();
+    void finishStep(const QVariantList &records);
     void finished();
     Hardware current() const { return scan.cards.value(scan.index); }
     AlsaInventory inventory;
+    Runner run;
+    struct BatchRun {
+        BatchPlan plan;
+        int index=0, completed=0, partial=0, failed=0, blocked=0;
+        QElapsedTimer stepClock;
+        QStringList details;
+    };
+    std::optional<BatchRun> running;
+    QVariantList history;
+    QVariantMap lastBatch;
     Scan scan;
     Graph graph;
     Report report;

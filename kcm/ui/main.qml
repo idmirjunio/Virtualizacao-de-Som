@@ -48,6 +48,12 @@ KCM.AbstractKCM {
                 onClicked: kcm.analysis.stop()
             }
         }
+        QQC2.ProgressBar {
+            Layout.fillWidth: true
+            visible: kcm.analysis.batchProgress >= 0
+            value: Math.max(0, kcm.analysis.batchProgress)
+            Accessible.name: i18n("Progresso dos testes automáticos")
+        }
     }
     StackLayout {
         anchors.fill: parent
