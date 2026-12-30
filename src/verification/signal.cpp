@@ -46,6 +46,7 @@ double ReturnProbe::Window::level() const { return std::sqrt(sum/qMax(1,count));
 
 void ReturnProbe::sample(qint64 frame,double value)
 {
+    const double interval=spacing(order.size());
     const int pass = frame>=int(interval*sampleRate);
     const auto local = frame-pass*int(interval*sampleRate)-sampleRate/5;
     if (local<0) {
@@ -74,7 +75,7 @@ QString ReturnProbe::describe(int channel) const
     const double first = delay(channel,0), second = delay(channel,1);
     if (first<0 || second<0) return i18n("Retorno inconclusivo. Confira o cabo, o nível e o ruído.");
     QStringList lines;
-    lines << i18n("Retorno por limiar · %1 e %2 ms · variação de %3 ms em 2,5 s",first,second,second-first);
+    lines << i18n("Retorno por limiar · %1 e %2 ms · variação de %3 ms em %4 s",first,second,second-first,spacing(order.size()));
     for (int i=0;i<order.size();++i) {
         if (i==channel) continue;
         const auto &other = windows[i];

@@ -14,14 +14,22 @@ C.Dialog {
     readonly property bool capturing: !!info.capture || (!!info.optionalCapture &&
         info.pcms.some(p => p.capture && selected.includes(p.index)))
     property bool responding: false
+    readonly property int outputChannels: (info.pcms || []).reduce((sum, p) =>
+        sum + (!p.capture && selected.includes(p.index) ? (widths[p.index] || 2) : 0), 0)
+    readonly property int inputChannels: (info.pcms || []).reduce((sum, p) =>
+        sum + (p.capture && selected.includes(p.index) ? (widths[p.index] || 2) : 0), 0)
+    readonly property bool overLimit: Math.max(outputChannels, inputChannels) > (info.probeBudget || 0)
     property bool writing: responding || !!info.manual
-    function begin(id) {
-        const data = kcm.analysis.review(id)
+    function begin(id) { openReview(id, false) }
+    function openReview(id, scoped) {
+        const data = scoped ? kcm.analysis.reviewProfile(id) : kcm.analysis.review(id)
         if (!data.id) return
         info = data
-        selected = []
-        targets = []
-        widths = ({})
+        selected = Array.from(data.indices || [])
+        targets = data.scoped ? Array.from(data.nodes || []) : []
+        widths = data.widths || ({})
+        rate.currentIndex = 1
+        contacts.clear()
         consent.checked = false
         authorize.checked = false
         response.clear()
@@ -56,6 +64,10 @@ C.Dialog {
             Note { text: kcm.analysis.cards[kcm.analysis.index] || ""; font.bold: true }
             Note { text: dialog.info.criterion || "" }
             Note { text: dialog.info.pins || "" }
+            Note {
+                text: dialog.responding && dialog.info.id === 83 ?
+                    i18n("Informe a contagem em cada jack, da esquerda para a direita, incluindo as cópias.") : ""
+            }
             Note { text: dialog.info.id === 20 ? kcm.analysis.sensors : "" }
             C.Button {
                 visible: dialog.info.id === 20
@@ -65,6 +77,11 @@ C.Dialog {
             }
             Note { text: dialog.responding ? "" : dialog.info.impact || "" }
             Note { text: dialog.responding ? "" : dialog.info.reason || ""; font.bold: true }
+            Note {
+                text: dialog.writing || !dialog.info.pcm ? "" : dialog.overLimit ?
+                    i18n("Teste indisponível · limite da sonda excedido.") :
+                    i18n("Canais por PCM · %1 de saída e %2 de entrada", dialog.outputChannels, dialog.inputChannels)
+            }
             Repeater {
                 model: !dialog.writing && dialog.info.pcm ? dialog.info.pcms : []
                 delegate: RowLayout {
@@ -75,17 +92,23 @@ C.Dialog {
                         id: usePcm
                         Layout.fillWidth: true
                         text: pcm.modelData.name
+                        enabled: !dialog.info.scoped
+                        checked: dialog.selected.includes(pcm.modelData.index)
                         onToggled: dialog.selected = checked ? dialog.selected.concat([pcm.modelData.index]) :
                             dialog.selected.filter(x => x !== pcm.modelData.index)
                     }
-                    C.ComboBox {
-                        model: [1,2,3,4,5,6,7,8]
-                        currentIndex: 1
-                        visible: !dialog.negotiate
-                        enabled: usePcm.checked
-                        displayText: i18n("%1 canais", currentText)
+                    C.SpinBox {
+                        from: 1
+                        to: Math.max(dialog.info.probeBudget || 1,dialog.widths[pcm.modelData.index] || 2)
+                        editable: true
+                        value: dialog.widths[pcm.modelData.index] || 2
+                        enabled: usePcm.checked && !dialog.info.scoped
                         Accessible.name: i18n("Canais de %1", pcm.modelData.name)
-                        onActivated: dialog.widths[pcm.modelData.index] = Number(currentText)
+                        onValueModified: {
+                            const map = Object.assign({}, dialog.widths)
+                            map[pcm.modelData.index] = value
+                            dialog.widths = map
+                        }
                     }
                 }
             }
@@ -104,7 +127,9 @@ C.Dialog {
                 model: dialog.writing ? [] : dialog.info.nodes || []
                 delegate: C.CheckBox {
                     required property string modelData
-                    text: modelData
+                    text: modelData.replace("=in", i18n(" · entrada")).replace("=out", i18n(" · saída"))
+                    checked: dialog.targets.includes(modelData)
+                    enabled: !dialog.info.scoped
                     onToggled: dialog.targets = checked ? dialog.targets.concat([modelData]) :
                         dialog.targets.filter(x => x !== modelData)
                 }
@@ -128,6 +153,14 @@ C.Dialog {
                         i18n("Informe a quantidade de bipes de cada canal, em ordem, separada por vírgulas. Anote também desvios e dúvidas.")
             }
             C.TextField {
+                id: contacts
+                Layout.fillWidth: true
+                visible: dialog.responding && [82,81,49].includes(dialog.info.id)
+                placeholderText: i18n("Contatos conferidos por canal, separados por vírgulas (opcional)")
+                Accessible.name: placeholderText
+                maximumLength: 1024
+            }
+            C.TextField {
                 id: response
                 Layout.fillWidth: true
                 visible: dialog.writing
@@ -142,11 +175,11 @@ C.Dialog {
             id: submit
             text: dialog.writing ? i18n("Registrar") : i18n("Iniciar")
             enabled: dialog.writing ? response.text.trim().length > 0 :
-                !dialog.info.reason && !kcm.analysis.reading && authorize.checked &&
+                !dialog.info.reason && !dialog.overLimit && !kcm.analysis.reading && authorize.checked &&
                 (!consent.visible || consent.checked) && (!dialog.info.pcm || dialog.selected.length > 0) &&
                 (!dialog.info.nodes?.length || dialog.targets.length > 0)
             onClicked: {
-                if (dialog.writing) kcm.analysis.answer(dialog.info.id, dialog.info.token, response.text, false)
+                if (dialog.writing) kcm.analysis.answer(dialog.info.id, dialog.info.token, response.text, false, contacts.text)
                 else kcm.analysis.start(dialog.info.id, dialog.info.token, dialog.selected, dialog.targets,
                                         dialog.widths, Number(rate.currentText), consent.checked)
                 dialog.close()

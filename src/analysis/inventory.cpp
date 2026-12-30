@@ -29,6 +29,13 @@ QString Hardware::label() const
 {
     return QString("%1 · %2 · %3 (#%4)").arg(name,bus,key.left(7)).arg(index);
 }
+QString Hardware::pinSignature() const
+{
+    QStringList values = initial+overrides+user+hints;
+    for (const auto &w : topology.nodes)
+        values << w.id+w.pin+w.caps+w.direction+QString::number(w.selected)+w.sources.join(",")+w.amps;
+    return digest(values.join('|'));
+}
 bool Hardware::sameDevice(const Hardware &o) const
 {
     return !ambiguous && !o.ambiguous && !token.isEmpty() && token==o.token && index==o.index && id==o.id;
@@ -224,8 +231,7 @@ void AlsaInventory::inspect(Hardware &h, const std::atomic_bool *cancel) const
     h.solution = solve(h.topology,cancel);
     QStringList config = h.initial+h.overrides+h.user+h.hints+h.usb+h.digital;
     config << h.session.current;
-    for (const auto &w : h.topology.nodes)
-        config << w.id+w.direction+QString::number(w.selected)+w.amps;
+    config << h.pinSignature();
     for (const auto &p : h.pcms) config << p.label();
     for (const auto &i : h.session.interfaces) config << i.pcm+i.positions.join(",")+i.direction;
     h.config = digest(config.join('|'));

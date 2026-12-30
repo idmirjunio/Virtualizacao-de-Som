@@ -10,6 +10,52 @@
 #include <vector>
 
 namespace Kvirt {
+bool PcmBlock::resize(int channels,int sampleBytes,int significantBits)
+{
+    if (channels<1 || channels>probeBudget || sampleBytes<2 || sampleBytes>4 ||
+        significantBits<16 || significantBits>sampleBytes*8) return false;
+    stride=sampleBytes;
+    shift=significantBits-16;
+    bytes.fill(0,qsizetype(frames)*channels*stride);
+    return true;
+}
+void PcmBlock::put(int index,qint16 value)
+{
+    quint32 encoded=quint32(value)<<shift;
+    auto *start=bytes.data()+index*stride;
+    for (int b=0;b<stride;++b) start[b]=char(encoded>>(8*b));
+}
+double PcmBlock::get(int index) const
+{
+    auto *start=bytes.constData()+index*stride;
+    quint32 encoded=0;
+    for (int b=0;b<stride;++b) encoded|=quint32(quint8(start[b]))<<(8*b);
+    return qint16(encoded>>shift)/32768.0;
+}
+int durationMs(int id,int outputs)
+{
+    if (id==87 || id==89) return 100+qMax(2500,500+outputs*250)*2;
+    if (id==88) return 6000;
+    if (id<1 || id>108 || catalog()[id-1].mode!=Mode::Guided) return 1600;
+    return qMax(3400,700+outputs*300);
+}
+QString probeLimit(const Hardware &h,const Request &req)
+{
+    int channels[2]{};
+    for (int i : req.selected) {
+        if (i<0 || i>=h.pcms.size()) return i18n("PCM inválido.");
+        int n=req.widths.value(i,2);
+        if (n<1 || n>probeBudget-channels[h.pcms[i].capture])
+            return i18n("Teste indisponível · a sonda admite até %1 canais por direção em uma única sessão.",probeBudget);
+        channels[h.pcms[i].capture]+=n;
+    }
+    if ((req.id==42 || req.id==49 || req.id==85) && channels[1]>8)
+        return i18n("Teste indisponível · o detector identifica oito frequências distintas por vez.");
+    if (needsHelper(req.id) && durationMs(req.id,channels[0])>9500)
+        return i18n("Teste indisponível · duração superior ao prazo do auxiliar.");
+    return {};
+}
+
 bool simultaneous(const QList<Progress> &flows, bool duplex, int minimum)
 {
     QSet<QPair<int,bool>> seen;
@@ -66,6 +112,32 @@ QStringList assignments(const Topology &t,const QList<Progress> &flows)
     return result;
 }
 
+bool routeObserved(const Topology &t,const QList<Progress> &flows,const Wiring &expected)
+{
+    if (expected.isEmpty()) return false;
+    const auto observed=bindings(t,flows);
+    const auto graph=solve(t);
+    if (graph.truncated || observed.isEmpty()) return false;
+    for (const auto &c : expected) {
+        const auto &r=c.route;
+        int matches=0;
+        for (const auto &live : graph.routes) {
+            if (!live.active || live.capture!=r.capture) continue;
+            // A second source at the same destination is a mix, not independent evidence.
+            if (r.capture?live.converter!=r.converter:live.jack!=r.jack) continue;
+            if (live.path!=r.path || live.width<c.count) return false;
+            ++matches;
+        }
+        if (matches!=1) return false;
+        const auto correct=[&](const Binding &b) {
+            return b.converter==r.converter && b.firstChannel==c.first && b.width>=c.count &&
+                (c.pcm.isEmpty() || QString::number(b.device)==c.pcm);
+        };
+        if (std::count_if(observed.cbegin(),observed.cend(),correct)!=1) return false;
+    }
+    return true;
+}
+
 int routeCount(const Topology &t,const QList<Progress> &flows,const QStringList &jacks,int id)
 {
     if (id!=41 && id!=47 && id!=48) return 0;
@@ -97,11 +169,13 @@ struct Stream {
     int channels = 0, rate = 0, device = 0, base = 0;
     bool capture = false;
     qint64 frames = 0;
+    PcmBlock block;
     QList<SignalProbe> meters;
     QList<ReturnProbe> returns;
     ~Stream() { if (handle) { snd_pcm_drop(handle); snd_pcm_close(handle); } }
     int configure(int width, int hz, snd_pcm_format_t format, QString &description)
     {
+        if (!block.resize(width,snd_pcm_format_physical_width(format)/8,snd_pcm_format_width(format))) return -EOVERFLOW;
         snd_pcm_hw_params_t *p;
         snd_pcm_hw_params_alloca(&p);
         int code;
@@ -130,28 +204,28 @@ struct Stream {
     }
     int transfer(const QList<int> &pattern, bool isolated, bool loopback)
     {
-        short buffer[256*8]{};
+        block.bytes.fill(0);
         if (!capture && !pattern.isEmpty()) {
-            for (int frame=0;frame<256;++frame) {
+            for (int frame=0;frame<PcmBlock::frames;++frame) {
                 const double t = double(frames+frame)/rate;
                 for (int c=0;c<channels;++c) {
-                    int pos = pattern.indexOf(c+base);
-                    double phase = loopback ? t-(t>=ReturnProbe::interval?ReturnProbe::interval:0)-0.20-pos*0.25 :
+                    int pos = pattern[c+base];
+                    double phase = loopback ? t-(t>=ReturnProbe::spacing(channels)?ReturnProbe::spacing(channels):0)-0.20-pos*0.25 :
                         t-0.20-(isolated?pos*0.30:0.0);
                     if (phase<0 || phase>=(isolated?0.16:0.18*(pos+1))) continue;
                     const double x = fmod(phase,0.18);
                     if (x>=0.11) continue;
                     const double ramp = qMin(1.0,qMin(x,0.11-x)/0.01);
-                    buffer[frame*channels+c] = short(320*ramp*sin(6.283185307*(440+pos*70)*t));
+                    block.put(frame*channels+c,qint16(320*ramp*sin(6.283185307*(440+pos*12)*t)));
                 }
             }
         }
-        auto count = capture?snd_pcm_readi(handle,buffer,256):snd_pcm_writei(handle,buffer,256);
+        auto count = capture?snd_pcm_readi(handle,block.bytes.data(),PcmBlock::frames):snd_pcm_writei(handle,block.bytes.constData(),PcmBlock::frames);
         if (count==-EAGAIN) return 0;
         if (count<0) return int(count);
         if (capture) {
             for (int frame=0;frame<count;++frame) for (int c=0;c<channels;++c) {
-                const double v = buffer[frame*channels+c]/32768.0;
+                const double v = block.get(frame*channels+c);
                 if (loopback) returns[c].sample(frames+frame,v);
                 meters[c].sample(v);
             }
@@ -173,12 +247,14 @@ Sample probe(const Hardware &h, const Request &req, std::atomic_bool &stop)
 {
     if (req.selected.isEmpty() || req.id<1 || req.id>108 || !QList<int>{44100,48000,96000}.contains(req.rate))
         return {Blocked,i18n("Selecione os PCMs e o formato.")};
+    if (auto limit=probeLimit(h,req); !limit.isEmpty()) return {Blocked,limit};
     const bool negotiation = QList<int>{53,56,57,58}.contains(req.id);
     const bool duplex = req.id==50 || req.id==89 || req.id==87;
     const bool guided = catalog()[req.id-1].mode==Mode::Guided;
     std::vector<std::unique_ptr<Stream>> streams;
     QStringList details;
     int outputs = 0;
+    bool complete=true;
     for (auto index : req.selected) {
         if (stop) return {Cancelled,i18n("Cancelado")};
         if (index<0 || index>=h.pcms.size()) return {Blocked,i18n("PCM inválido.")};
@@ -197,29 +273,46 @@ Sample probe(const Hardware &h, const Request &req, std::atomic_bool &stop)
         for (auto &device : AlsaInventory().cards({})) valid |= h.sameDevice(device);
         if (!valid) return {Blocked,i18n("Placa substituída ou desconectada.")};
         QString tuple;
+        const int wanted=req.widths.value(index,2);
+        snd_pcm_hw_params_t *params;
+        snd_pcm_hw_params_alloca(&params);
+        unsigned minWidth=1,maxWidth=0;
+        if ((code=snd_pcm_hw_params_any(s.handle,params))<0 ||
+            (code=snd_pcm_hw_params_get_channels_min(params,&minWidth))<0 ||
+            (code=snd_pcm_hw_params_get_channels_max(params,&maxWidth))<0) return failure(code);
+        if (minWidth>probeBudget) return {Blocked,i18n("Teste indisponível · largura mínima do PCM acima do limite da sonda.")};
         if (negotiation) {
-            for (int width : {1,2,4,6,8}) for (int rate : {44100,48000,96000})
+            QSet<int> widths{1,2,4,6,8,9,16,32,64,int(minWidth),int(qMin(maxWidth,unsigned(probeBudget))),wanted};
+            bool accepted=false;
+            auto ordered=widths.values();
+            std::sort(ordered.begin(),ordered.end());
+            for (int width : ordered) if (unsigned(width)>=minWidth && unsigned(width)<=maxWidth)
+                for (int rate : {44100,48000,96000})
                 for (auto format : {SND_PCM_FORMAT_S16_LE,SND_PCM_FORMAT_S24_3LE,SND_PCM_FORMAT_S24_LE,SND_PCM_FORMAT_S32_LE}) {
                     if (stop) return {Cancelled,details.join("\n")};
                     code = s.configure(width,rate,format,tuple);
                     if (code>=0) {
                         details << tuple;
+                        accepted |= width==wanted && rate==req.rate;
                         snd_pcm_hw_free(s.handle);
                     } else if (code!=-EINVAL) return failure(code);
                 }
+            complete &= accepted;
+            if (!accepted) details << i18n("PCM %1 · largura ou taxa solicitada não comprovada.",p.device);
             continue;
         }
-        const int width = req.widths.value(index,2);
-        if (width<1 || width>8) return failure(-EINVAL);
-        code = s.configure(width,req.rate,SND_PCM_FORMAT_S16_LE,tuple);
+        for (auto format : {SND_PCM_FORMAT_S16_LE,SND_PCM_FORMAT_S32_LE,SND_PCM_FORMAT_S24_LE,SND_PCM_FORMAT_S24_3LE}) {
+            code=s.configure(wanted,req.rate,format,tuple);
+            if (code!=-EINVAL) break;
+        }
         if (code<0) return failure(code);
         if (!s.capture) outputs+=s.channels;
         details << tuple;
     }
-    if (negotiation) return details.isEmpty()?failure(-EINVAL):Sample{Done,details.join("\n")};
+    if (negotiation) return details.isEmpty()?failure(-EINVAL):Sample{complete?Done:Partial,details.join("\n")};
     bool hasInput = std::any_of(streams.begin(),streams.end(),[](const auto &s){return s->capture;});
     if ((duplex && !outputs) || (needsCapture(req.id) && !hasInput)) return {Blocked,i18n("Selecione os dois sentidos necessários.")};
-    if (outputs>8 || (guided && !needsCapture(req.id) && !outputs)) return {Blocked,i18n("Confira o número de saídas.")};
+    if (guided && !needsCapture(req.id) && !outputs) return {Blocked,i18n("Confira o número de saídas.")};
     const bool isolated = QList<int>{21,43,79,80,82,87,89}.contains(req.id);
     QList<int> order;
     QStringList expected;
@@ -228,6 +321,8 @@ Sample probe(const Hardware &h, const Request &req, std::atomic_bool &stop)
         std::shuffle(order.begin(),order.end(),*QRandomGenerator::global());
         for (int i=0;i<outputs;++i) expected << QString::number(1+(isolated?order[i]:order.indexOf(i)));
     }
+    QList<int> pattern(order.size());
+    for (int i=0;i<order.size();++i) pattern[order[i]]=i;
     const bool loopback = req.id==87 || req.id==89;
     if (loopback) {
         if (streams.size()!=2) return {Blocked,i18n("Escolha um PCM de reprodução e um de captura para o retorno.")};
@@ -247,14 +342,14 @@ Sample probe(const Hardware &h, const Request &req, std::atomic_bool &stop)
     }
     QElapsedTimer clock;
     clock.start();
-    int duration = req.id==88?6000:loopback?5100:guided?3400:1600;
+    const int duration=durationMs(req.id,outputs);
     bool sampled = false;
     Topology t;
     while (clock.elapsed()<duration) {
         if (stop) return {Cancelled,i18n("Fluxos encerrados.")};
         bool idle = true;
         for (auto &s : streams) {
-            int code = s->transfer(order,isolated,loopback);
+            int code = s->transfer(pattern,isolated,loopback);
             if (code<0) return failure(code);
             idle &= code==0;
         }
@@ -277,7 +372,7 @@ Sample probe(const Hardware &h, const Request &req, std::atomic_bool &stop)
         auto &p = progress[i];
         auto &s = *streams[i];
         p.last = s.position();
-        p.running = p.first>=0 && p.last>=0 && p.last-p.first>(duration-500)*req.rate/1000;
+        p.running = p.first>=0 && p.last>=0 && p.last-p.first>qint64(duration-500)*req.rate/1000;
         details << i18n("PCM %1 · avanço de %2 quadros",s.device,p.last-p.first);
         if (s.capture) {
             inputs += s.channels;
@@ -298,11 +393,21 @@ Sample probe(const Hardware &h, const Request &req, std::atomic_bool &stop)
         return {Partial,details.join("\n")+i18n("\nSem avanço conjunto comprovado.")};
     if (req.id==59) details << i18n("Diferença de avanço nos extremos · %1 quadros. Sincronismo não comprovado.",
         (progress.last().last-progress.last().first)-(progress.first().last-progress.first().first));
+    if (guided && !req.wiring.isEmpty() && !routeObserved(t,progress,req.wiring))
+        return {Partial,details.join("\n")+i18n("\nRota ativa divergente ou não identificada. A resposta não comprovaria esta ligação.")};
     auto observed = assignments(t,progress);
     details << observed;
     if (req.id==12 && observed.size()<2) return {Partial,details.join("\n")+i18n("\nAtribuições insuficientes ou repetidas.")};
     details << i18n("%1 ms sem xrun detectado.",duration);
     int verified = routeCount(t,progress,req.nodes,req.id);
+    if (req.id==83 && req.wiring.size()>=2) {
+        QStringList byJack;
+        for (auto &c : req.wiring) {
+            if (c.first<0 || c.count<1 || c.first+c.count>outputs) return {Partial,details.join("\n")};
+            for (int ch=0;ch<c.count;++ch) byJack << expected[c.first+ch];
+        }
+        if (byJack.size()>outputs) { expected=byJack; verified=outputs; }
+    }
     if (QList<int>{42,49,81,85}.contains(req.id)) {
         if (frequencies.size()==inputs && !frequencies.removeDuplicates() && (inputs>1 || req.id==81)) {
             expected = frequencies;

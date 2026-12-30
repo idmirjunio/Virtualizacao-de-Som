@@ -1,5 +1,6 @@
 #pragma once
 #include "verification/probe.h"
+#include "retask.h"
 #include <QFutureWatcher>
 #include <QTimer>
 #include <QUrl>
@@ -12,6 +13,7 @@ struct Scan {
 
 class AnalysisController final : public QObject {
     Q_OBJECT
+    Q_PROPERTY(QVariantMap retask READ retask NOTIFY retaskChanged)
     Q_PROPERTY(QStringList cards READ cards NOTIFY changed)
     Q_PROPERTY(int index READ index NOTIFY changed)
     Q_PROPERTY(QStringList groups READ groups CONSTANT)
@@ -27,7 +29,7 @@ class AnalysisController final : public QObject {
     Q_PROPERTY(QString sensors READ sensors NOTIFY changed)
     Q_PROPERTY(QString progress READ progress NOTIFY changed)
 public:
-    AnalysisController();
+    explicit AnalysisController(AlsaInventory source=AlsaInventory{});
     ~AnalysisController() override;
     QStringList cards() const;
     int index() const { return scan.index; }
@@ -45,29 +47,41 @@ public:
     QString progress() const;
     void update(Graph graph);
     void setApplying(bool value) { applying = value; }
+    QVariantMap retask() const { return planner.view(); }
+    Q_INVOKABLE void choose(int output,int input);
+    Q_INVOKABLE void chooseVariant(int index);
+    Q_INVOKABLE void moreVariants();
+    Q_INVOKABLE QVariantMap reviewProfile(int id) const;
     Q_INVOKABLE void activate(bool visible);
     Q_INVOKABLE void refresh();
     Q_INVOKABLE void select(int index);
     Q_INVOKABLE QVariantMap review(int id) const;
     Q_INVOKABLE void start(int id,QString token,QVariantList selected,QStringList nodes,QVariantMap widths,int rate,bool consent);
-    Q_INVOKABLE void answer(int id,QString token,QString text,bool skip);
+    Q_INVOKABLE void answer(int id,QString token,QString text,bool skip,QString contacts = {});
     Q_INVOKABLE void stop();
     Q_INVOKABLE void exportFile(QUrl file,bool json);
     Q_INVOKABLE void clear();
 Q_SIGNALS:
     void changed();
+    void retaskChanged();
     void refreshGraph();
     void ask(int id,QString token);
 private:
+    QString ticket(int id,bool scoped=false) const;
+    void invalidate();
     void read();
     void display();
     void save(const QVariantList &batch);
     void finished();
     Hardware current() const { return scan.cards.value(scan.index); }
+    AlsaInventory inventory;
     Scan scan;
     Graph graph;
     Report report;
+    Retask planner;
+    quint64 generation=0, planGeneration=0;
     QString wanted, notice;
+    bool disconnected=false;
     QSet<QString> inserted, detected;
     QFutureWatcher<Scan> reader;
     QFutureWatcher<QVariantList> tester;

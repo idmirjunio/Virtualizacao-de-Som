@@ -7,7 +7,7 @@
 #include <QtConcurrentRun>
 
 namespace Kvirt {
-AnalysisController::AnalysisController()
+AnalysisController::AnalysisController(AlsaInventory source) : inventory(std::move(source))
 {
     connect(&reader,&QFutureWatcher<Scan>::finished,this,[this]{
         readingNow = false;
@@ -15,6 +15,12 @@ AnalysisController::AnalysisController()
         if (!abortRead) {
             const auto before = current();
             scan = reader.result();
+            if (before.token!=current().token || before.config!=current().config ||
+                before.session.sessionId!=current().session.sessionId || before.ambiguous!=current().ambiguous ||
+                before.session.locked!=current().session.locked || before.index!=current().index) {
+                ++generation;
+                response.clear();
+            }
             if (before.token!=current().token) {
                 inserted.clear();
                 detected.clear();
@@ -27,7 +33,8 @@ AnalysisController::AnalysisController()
                 }
             }
             if (wanted!=current().token) notice.clear();
-            wanted = current().token;
+            if (index()<0 && !wanted.isEmpty()) disconnected=true;
+            if (!disconnected) wanted = current().token;
             display();
         }
         Q_EMIT changed();
@@ -71,12 +78,15 @@ void AnalysisController::refresh()
 }
 void AnalysisController::select(int i)
 {
-    if (i<0 || i>=scan.cards.size() || testing() || wanted==scan.cards[i].token) return;
+    if (i<0 || i>=scan.cards.size() || testing() || (!disconnected && wanted==scan.cards[i].token)) return;
+    disconnected=false;
+    invalidate();
     wanted = scan.cards[i].token;
     scan.index = -1;
     report = {};
     notice.clear();
     read();
+    Q_EMIT changed();
 }
 void AnalysisController::update(Graph value)
 {
@@ -96,13 +106,12 @@ void AnalysisController::read()
     }
     readingNow = true;
     abortRead = false;
-    reader.setFuture(QtConcurrent::run([g=graph,key=wanted,stop=&abortRead] {
+    reader.setFuture(QtConcurrent::run([inv=inventory,g=graph,key=wanted,lost=disconnected,stop=&abortRead] {
         Scan result;
-        AlsaInventory inv;
         result.cards = inv.cards(g);
-        for (int i=0;i<result.cards.size();++i)
+        for (int i=0;!lost && i<result.cards.size();++i)
             if (key.isEmpty() || result.cards[i].token==key) { result.index=i; break; }
-        if (result.index<0 && !result.cards.isEmpty()) result.index=0;
+
         if (result.index>=0) inv.inspect(result.cards[result.index],stop);
         return result;
     }));
@@ -110,16 +119,76 @@ void AnalysisController::read()
 }
 void AnalysisController::display()
 {
-    if (index()<0) { report={}; return; }
+    if (index()<0) { report={}; invalidate(); return; }
     auto h = current();
     EvidenceStore store(h);
     report = evaluate(h,store.history,store.profiles);
+    const auto previous = planner.view();
+    planner.update(h,report,store.history);
+    if (previous!=planner.view()) Q_EMIT retaskChanged();
     if (!store.error.isEmpty()) notice = store.error;
     auto map = report.rows[61].toMap();
     if (!h.session.current.isEmpty() && map["state"]==Done && store.profiles.value(h.session.current)!=map["answer"]) {
         store.profiles[h.session.current] = map["answer"];
         if (!store.save()) notice = i18n("Não foi possível salvar o mapa do perfil.");
     }
+}
+void AnalysisController::invalidate()
+{
+    ++generation;
+    response.clear();
+    planner.reset();
+    Q_EMIT retaskChanged();
+}
+void AnalysisController::choose(int output,int input)
+{
+    if (testing() || index()<0) return;
+    ++planGeneration;
+    planner.choose(output,input);
+    Q_EMIT retaskChanged();
+}
+void AnalysisController::chooseVariant(int i)
+{
+    if (testing() || index()<0) return;
+    ++planGeneration;
+    planner.variant(i);
+    Q_EMIT retaskChanged();
+}
+void AnalysisController::moreVariants()
+{
+    if (testing() || index()<0) return;
+    planner.more();
+    Q_EMIT retaskChanged();
+}
+QString AnalysisController::ticket(int id,bool scoped) const
+{
+    return digest(current().token+current().config+":"+QString::number(generation)+":"+QString::number(id)
+        +(scoped?":"+QString::number(planGeneration)+planner.scope(id):QString()));
+}
+QVariantMap AnalysisController::reviewProfile(int id) const
+{
+    auto info=review(id);
+    if (info.isEmpty() || planner.scope(id).isEmpty() || !planner.view().value("pending").toList().contains(id)) return {};
+    if (manualOnly(id) || id==99) return info;
+    info["token"]=ticket(id,true);
+    info["scoped"]=true;
+    auto plan=planner.defaults(id);
+    const auto nodes=planner.pins(id);
+    if (id==30 || !info["nodes"].toStringList().isEmpty()) info["nodes"]=nodes;
+    if (id==30) {
+        if (!validatePins(current(),nodes,true)) info["reason"]=i18n("Teste indisponível · conflito ou plano de pinos incompleto.");
+        info["capture"]=nodes.filter("=in").size()>0;
+        info["impact"]=i18n("Ensaio 030 com registro e restauração (095–099). Retire fontes externas. Cada pino será conferido na direção indicada por até 12 segundos. O ensaio não altera seletores nem ativa polarização.");
+        if (nodes.isEmpty()) info["reason"]=i18n("Sem pinos físicos identificados.");
+    }
+    if (info["pcm"].toBool()) {
+        if (info["guide"].toBool() && !nodes.isEmpty())
+            info["impact"]=info["impact"].toString()+"\n"+i18n("Rota a conferir · %1",nodes.join(", "));
+        info["indices"]=plan.value("indices",QVariantList{});
+        info["widths"]=plan.value("widths",QVariantMap{});
+        if (plan.isEmpty()) info["reason"]=i18n("PCM a identificar. Confira os itens 051 e 054 antes deste ensaio.");
+    }
+    return info;
 }
 QVariantMap AnalysisController::review(int id) const
 {
@@ -149,27 +218,28 @@ QVariantMap AnalysisController::review(int id) const
     if (needsHelper(id)) impact << (recover?i18n("Conferir o registro e restaurar os valores pendentes."):
         i18n("Inclui 095, 096, 098 e 099. Polkit · até 12 s. Retire fontes externas. Os pinos selecionados serão alterados e restaurados."));
     if (id==87 || id==89)
-        impact << i18n("Até 6 s. Conecte saídas de linha a entradas de linha correspondentes 1:1, sem monitoramento. Use volume baixo e larguras iguais. Duas séries de pulsos a −40 dBFS.");
+        impact << i18n("Conecte saídas de linha a entradas de linha correspondentes 1:1, sem monitoramento. Use volume baixo e larguras iguais. Duas séries de pulsos a −40 dBFS.");
     else if (pcm) impact << (check.mode==Mode::Guided?
-        i18n("Até 4 s · S16_LE. Use volume baixo. Os bipes, quando presentes, têm pico próximo de −40 dBFS."):
+        i18n("Formato negociado por PCM. Use volume baixo. Os bipes, quando presentes, têm pico próximo de −40 dBFS."):
         i18n("Até 6 s · fluxo de silêncio ou negociação sem reprodução."));
-    if (QList<int>{53,56,57,58}.contains(id)) impact << i18n("Lote 053, 056, 057 e 058 · 1 a 8 canais, 44,1 a 96 kHz, 16 a 32 bits.");
+    if (QList<int>{53,56,57,58}.contains(id)) impact << i18n("Lote 053, 056, 057 e 058 · larguras do PCM, 44,1 a 96 kHz, 16 a 32 bits.");
     if (id==20) impact << i18n("Insira o plugue, aguarde uma atualização, retire-o e aguarde outra. Sem sensor, registre a conferência manual.");
     if (id==30 || id==96 || id==28) impact << i18n("Direção temporária de saída nos pinos escolhidos.");
     if (id==29) impact << i18n("Entrada sem polarização.");
     if (routing && !nodes.isEmpty()) impact << i18n("Marque os conectores de referência na ordem dos canais dos PCMs. Confira cada contato.");
     if (id==42 || id==49 || id==81 || id==85) impact << i18n("Use sinais simultâneos contínuos de 400, 500, 600 Hz e assim por diante, um por entrada. Registre as frequências na ordem das entradas.");
     if (id==46) impact << i18n("Escolha dois jacks com a mesma origem para mutes complementares.");
-    return {{"token",id==20?h.token:h.token+h.config},{"id",id},{"name",check.name},{"criterion",check.criterion},
+    return {{"token",ticket(id)},{"probeBudget",probeBudget},{"id",id},{"name",check.name},{"criterion",check.criterion},
         {"reason",reason},{"manual",manualOnly(id)},{"pcm",pcm},{"pcms",pcms},{"capture",needsCapture(id)},
         {"impact",impact.join("\n")},{"optionalCapture",optionalCapture(id)},{"nodes",(needsHelper(id) && !recover) || routing?nodes:QStringList{}},
         {"guide",check.mode==Mode::Guided},{"pins",manualOnly(id)?report.rows[15].toMap()["answer"].toString():QString()}};
 }
 void AnalysisController::start(int id,QString token,QVariantList selected,QStringList nodes,QVariantMap widths,int rate,bool consent)
 {
-    const auto info = review(id);
+    const bool scoped=token==ticket(id,true);
+    const auto info = scoped?reviewProfile(id):review(id);
     if (info.isEmpty() || token!=info["token"] || !info["reason"].toString().isEmpty() || applying ||
-        testing() || readingNow || manualOnly(id) || (needsCapture(id) && !consent)) {
+        testing() || readingNow || manualOnly(id) || (info.value("capture").toBool() && !consent)) {
         notice = i18n("Ensaio bloqueado. Atualize a análise e revise a autorização.");
         Q_EMIT changed();
         return;
@@ -178,19 +248,33 @@ void AnalysisController::start(int id,QString token,QVariantList selected,QStrin
     req.id = id;
     for (auto it=widths.cbegin(); it!=widths.cend(); ++it) req.widths[it.key().toInt()] = it.value().toInt();
     req.rate = rate;
-    req.capture = consent && (needsCapture(id) || optionalCapture(id));
+    req.capture = consent && (needsCapture(id) || optionalCapture(id) || id==30);
     req.nodes = nodes;
+    if (id==30 && !scoped) for (auto &node : req.nodes) node+="=out";
     for (auto item : selected) {
         int i = item.toInt();
         if (i<0 || i>=current().pcms.size() || req.selected.contains(i)) return;
         if (current().pcms[i].capture && !req.capture) return;
         req.selected << i;
     }
+    if (scoped) {
+        if (!planner.accepts(id,req.selected,req.widths,nodes)) {
+            notice=i18n("Seleção diferente do plano revisado. Revise os canais e as direções.");
+            Q_EMIT changed();
+            return;
+        }
+        req.route=planner.scope(id);
+        req.wiring=planner.paths(id);
+    }
+    if (auto reason=probeLimit(current(),req); !reason.isEmpty()) { notice=reason; Q_EMIT changed(); return; }
+    int outputs=0;
+    for (int i : req.selected) if (!current().pcms[i].capture) outputs+=req.widths.value(i,2);
+    ++generation; // The authorization is consumed by one launch.
     response.clear();
     testId = id;
     abortTest = false;
     notice.clear();
-    remaining = needsHelper(id)?58:12;
+    remaining = needsHelper(id)?58:qMax(12,6+durationMs(id,outputs)/1000);
     clock.start(1000);
     tester.setFuture(QtConcurrent::run([h=current(),req,stop=&abortTest]{return runSession(h,req,*stop);}));
     Q_EMIT changed();
@@ -224,14 +308,14 @@ void AnalysisController::finished()
         }
     }
     save(results);
-    if (askNow) Q_EMIT ask(id,current().token+current().config);
+    if (askNow) Q_EMIT ask(id,ticket(id));
     Q_EMIT refreshGraph();
     if (active) read();
 }
-void AnalysisController::answer(int id,QString token,QString text,bool skip)
+void AnalysisController::answer(int id,QString token,QString text,bool skip,QString contacts)
 {
     if (testing() || id<1 || id>108 || index()<0) return;
-    if (token!=(id==20?current().token:current().token+current().config)) {
+    if (token!=ticket(id) && !(skip && token==ticket(id,true))) {
         notice = i18n("A placa ou a configuração mudou. Resposta descartada.");
         Q_EMIT changed();
         return;
@@ -267,8 +351,13 @@ void AnalysisController::answer(int id,QString token,QString text,bool skip)
         m["answer"] = m["answer"].toString()+"\n"+notice+"\n"+text.left(1000);
         m["manual"] = true;
         bool sufficient = (id==21 || id==43) ? m["channels"].toInt()==2 :
-            (id==82 || id==84) ? m["channels"].toInt()>=2 : m["verified"].toInt()>0;
+            id==82 ? m["channels"].toInt()>=1 : id==84 ? m["channels"].toInt()>=2 : m["verified"].toInt()>0;
         if (match && sufficient) {
+            if ((id==82 || id==81 || id==49) && !contacts.isEmpty()) {
+                auto parts=contacts.left(1024).split(',',Qt::SkipEmptyParts);
+                for (auto &part : parts) part=part.trimmed();
+                if (parts.size()==m[id==82?"channels":"verified"].toInt() && !parts.contains("")) m["contacts"]=parts;
+            }
             m["count"] = m["verified"];
             m["state"] = Done;
             m["proof"] = Physical;
@@ -295,6 +384,8 @@ void AnalysisController::clear()
     EvidenceStore store(current());
     notice = store.clear()?i18n("Histórico apagado."):i18n("Não foi possível apagar.");
     report = evaluate(current(),{},{});
+    planner.update(current(),report,{});
+    Q_EMIT retaskChanged();
     Q_EMIT changed();
 }
 }

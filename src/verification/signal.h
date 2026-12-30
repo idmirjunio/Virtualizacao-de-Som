@@ -35,7 +35,7 @@ class ReturnProbe {
     QList<Window> windows;
     double noise = 0;
 public:
-    static constexpr double interval = 2.5;
+    static double spacing(int channels) { return qMax(2.5,0.5+channels*0.25); }
     ReturnProbe(int rate,const QList<int> &pattern);
     void sample(qint64 frame,double value);
     double delay(int channel,int pass) const;

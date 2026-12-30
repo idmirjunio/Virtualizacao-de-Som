@@ -51,9 +51,21 @@ O auxiliar registra os campos em `/run/kvirt-hda-<chave>.json` antes de escrever
 
 ### Limites da validação
 
-O catálogo descreve o critério completo de cada item. Ainda há verificações parciais. A busca de rotas usa as conexões e seleções HDA com orçamento limitado. Não esgota combinações de perfil, formato, taxa e relógio. Os itens 087 e 089 usam um retorno físico de linha 1:1. Em duas passagens separadas por 2,5 segundos, calculam o tempo até o limiar e o nível RMS relativo em dB. O atraso inclui os buffers de software. Um retorno ausente, saturado ou abaixo do ruído fica inconclusivo. Os ensaios não certificam vazamento, deriva física ou sincronismo de amostras. Os controles de microfone e a persistência no boot não são modificados.
+O catálogo descreve o critério completo de cada item. Ainda há verificações parciais. A busca de rotas usa as conexões e seleções HDA com orçamento limitado. Não esgota combinações de perfil, formato, taxa e relógio. Os itens 087 e 089 usam um retorno físico de linha 1:1. Em duas passagens separadas por pelo menos 2,5 segundos, conforme a quantidade de canais, calculam o tempo até o limiar e o nível RMS relativo em dB. O atraso inclui os buffers de software. Um retorno ausente, saturado ou abaixo do ruído fica inconclusivo. Os ensaios não certificam vazamento, deriva física ou sincronismo de amostras. Os controles de microfone e a persistência no boot não são modificados.
 
-A suíte `analises-e-recuperacao` verifica a matriz 66/16/26, a topologia simulada ALC662, os mapas 8×8, USB, falhas de fluxo, frequências e retornos sintéticos, histórico e reversão em memória. `formulario` também cobre a troca de abas em 720×610 e 390×610 e a abertura dos diálogos sem iniciar ensaios. Ainda é necessária uma bancada com escuta, captura autorizada, retorno de linha e conferência dos registros HDA após interrupções. Valide também uma placa com arquitetura diferente. A simulação não comprova os resultados físicos da placa do usuário.
+A suíte `analises-e-recuperacao` verifica a matriz 66/16/26, a topologia simulada ALC662, os mapas 8×8, as variantes de 5.1, a remoção da placa, os buffers de 9 e 64 canais, USB, falhas de fluxo, frequências e retornos sintéticos, histórico e reversão em memória. `formulario` também cobre a troca de abas em 720×610 e 390×610 e a abertura dos diálogos sem iniciar ensaios. Ainda é necessária uma bancada com escuta, captura autorizada, retorno de linha e conferência dos registros HDA após interrupções. Valide também uma placa com arquitetura diferente. A simulação não comprova os resultados físicos da placa do usuário.
+
+## Retask
+
+Na terceira aba, selecione a placa física e combine **Reprodução** e **Captura**. O perfil físico atual da placa continua visível. Trocar a proposta de ligação só consulta dados. Selecione um canal para localizar o conector ou um conector para destacar todos os seus canais. Use **Mais ligações** para continuar a busca de variantes.
+
+- **Anunciado** indica canais descritos pelo PipeWire ou pela interface USB. Sem um mapa físico, os canais ainda aparecem e os contatos ficam **A identificar**.
+- **Calculado** indica uma proposta baseada nas rotas HDA. Compare as ligações antes de conectar os cabos. Jacks que repetem um par de canais não aumentam o número de sinais independentes. Três pares em vários PCMs ainda exigem comprovação da ordem, da simultaneidade e do sincronismo.
+- **Ver análises necessárias** mostra as pendências da seleção. Ao voltar, a ligação continua selecionada. Os resultados de cada direção valem para a placa, configuração e rota examinadas. A conferência guiada permite registrar os contatos na ordem dos canais.
+
+Revise os PCMs, os pinos e o sentido de cada sinal antes de autorizar um ensaio. A captura exige consentimento próprio. O ensaio 030 usa o auxiliar HDA opcional para testar direções temporárias, inclusive misturando entradas e saídas. O auxiliar restaura e confere o estado anterior. O KCM não mantém o arranjo ativo na sessão nem o reaplica no próximo login.
+
+A sonda negocia os parâmetros por PCM. Seu limite de segurança é de 256 canais por direção numa sessão. O detector usado nos itens 042, 049 e 085 distingue até oito frequências simultâneas. **Teste indisponível** indica uma limitação do ensaio. Testar grupos em momentos diferentes não comprova a operação conjunta.
 
 ## Vínculos e áudio
 

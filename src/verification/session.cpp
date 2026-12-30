@@ -10,6 +10,36 @@
 #include <QElapsedTimer>
 
 namespace Kvirt {
+bool validatePins(const Hardware &h,const QStringList &spec,bool consent)
+{
+    if (spec.isEmpty() || spec.size()>16 || h.ambiguous || !h.block.isEmpty() || h.solution.truncated) return false;
+    QMap<QString,bool> pins;
+    for (const auto &entry : spec) {
+        auto parts=entry.split('=');
+        if (parts.size()!=2 || pins.contains(parts[0]) || (parts[1]!="in" && parts[1]!="out")) return false;
+        bool input=parts[1]=="in";
+        const auto &w=h.topology.nodes.value(parts[0]);
+        if ((input && !consent) || w.digital || !w.external || !w.has(input?"IN":"OUT")) return false;
+        pins[parts[0]]=input;
+    }
+    QList<Route> routes;
+    int budget=20000;
+    auto visit=[&](auto &&self,QMap<QString,bool>::const_iterator it) -> bool {
+        if (it==pins.cend()) return true;
+        for (const auto &r : h.solution.routes) {
+            if (--budget<=0) return false;
+            if (r.jack!=it.key() || r.capture!=it.value()) continue;
+            if (std::any_of(routes.cbegin(),routes.cend(),[&](const Route &other){
+                return !r.compatible(other) || (r.capture && r.converter==other.converter);
+            })) continue;
+            routes << r;
+            if (self(self,std::next(it))) return true;
+            routes.removeLast();
+        }
+        return false;
+    };
+    return visit(visit,pins.cbegin());
+}
 bool needsCapture(int id) { return QList<int>{29,42,49,50,81,85,87,89}.contains(id); }
 bool optionalCapture(int id) { return QList<int>{12,53,55,56,57,58,59,88}.contains(id); }
 bool manualOnly(int id) { return QList<int>{15,17,18,20,90,91}.contains(id); }
@@ -28,7 +58,13 @@ QVariantList runSession(Hardware h, Request req, std::atomic_bool &stop)
     QVariantList result;
     const auto session = QUuid::createUuid().toString(QUuid::WithoutBraces);
     auto record = [&](int id, State state, QString text, Proof proof=Unknown) {
-        result << observation(h,id,state,proof,needsHelper(id)?"HDA":"ALSA",text,session);
+        auto item=observation(h,id,state,proof,needsHelper(id)?"HDA":"ALSA",text,session);
+        if (!req.route.isEmpty() && id==req.id) {
+            item["board"]=h.key;
+            item["route"]=req.route;
+            item["targets"]=req.nodes;
+        }
+        result << item;
     };
     auto refuse = [&](QString reason) {
         record(req.id,stop?Cancelled:Blocked,reason);
@@ -52,6 +88,8 @@ QVariantList runSession(Hardware h, Request req, std::atomic_bool &stop)
     if (live.index<0) return refuse(i18n("Placa removida ou substituída."));
     inventory.inspect(live,&stop);
     if (stop || live.config!=h.config || live.busy) return refuse(i18n("Configuração alterada ou PCM ocupado. Atualize a análise."));
+    if (req.id==30 && !validatePins(live,req.nodes,req.capture))
+        return refuse(i18n("Direções inválidas, conflitantes ou sem autorização de captura."));
     QProcess helper;
     const bool temporary = needsHelper(req.id);
     const bool audio = !temporary || QList<int>{28,29,46}.contains(req.id);
@@ -60,7 +98,8 @@ QVariantList runSession(Hardware h, Request req, std::atomic_bool &stop)
 #ifdef HDA_PROGRAM
         QString action;
         switch (req.id) {
-        case 28: case 30: case 96: action="out"; break;
+        case 30: action="map"; break;
+        case 28: case 96: action="out"; break;
         case 29: action="in"; break;
         case 44: action="gain"; break;
         case 45: action="mute"; break;
@@ -68,7 +107,7 @@ QVariantList runSession(Hardware h, Request req, std::atomic_bool &stop)
         case 99: if (recover) action="recover"; break;
         }
         if (action.isEmpty()) return refuse(i18n("Incluído em um ensaio temporário."));
-        helper.start("/usr/bin/pkexec",{"--disable-internal-agent",HDA_PROGRAM,action,h.token,req.nodes.join(',')});
+        helper.start("/usr/bin/pkexec",{"--disable-internal-agent",HDA_PROGRAM,action,h.token,req.nodes.join(','),live.pinSignature()});
         QElapsedTimer clock;
         clock.start();
         if (!helper.waitForStarted(2000)) return refuse(i18n("Não foi possível iniciar o Polkit."));
@@ -96,7 +135,7 @@ QVariantList runSession(Hardware h, Request req, std::atomic_bool &stop)
             && helper.exitCode()==0 && !QFile::exists(journal(h.key));
         for (int id : {98,99}) record(id,restored?Done:Failed,restored?i18n("Restauração conferida."):i18n("Confira o registro de recuperação."),restored?Observed:Unknown);
         if (!restored) return refuse(i18n("O ensaio não pôde ser validado."));
-        if (!audio && req.id!=96) record(req.id,req.id==30?Partial:Done,i18n("Alteração conferida e desfeita · %1. Outras combinações não testadas.",req.nodes.join(", ")),Observed);
+        if (!audio && req.id!=96) record(req.id,Done,i18n("Alteração conferida e desfeita · %1. Outras combinações não testadas.",req.nodes.join(", ")),Observed);
     }
     if (audio) {
         for (int id : QList<int>{53,56,57,58}.contains(req.id)?QList<int>{53,56,57,58}:QList<int>{req.id}) {

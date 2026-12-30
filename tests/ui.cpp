@@ -90,6 +90,49 @@ int main(int argc, char **argv)
                 CHECK(!analysis->property("testing").toBool());
             }
         }
+        CHECK(click("retaskTab"));
+        QTest::qWait(250);
+        auto plan=analysis->property("retask").toMap();
+        if (!cards.isEmpty() && plan["outputs"].toStringList().contains("Surround 5.1")) {
+            const int profile=plan["outputs"].toStringList().indexOf("Surround 5.1");
+            CHECK(QMetaObject::invokeMethod(analysis,"choose",Q_ARG(int,profile),Q_ARG(int,0)));
+            plan=analysis->property("retask").toMap();
+            if (plan.value("variants").toStringList().size()>=2) {
+                CHECK(QMetaObject::invokeMethod(analysis,"chooseVariant",Q_ARG(int,1)));
+            }
+        }
+        QTest::qWait(150);
+        if (qEnvironmentVariableIsSet("KVIRT_UI_CAPTURE"))
+            win.grabWindow().save(qEnvironmentVariable("KVIRT_UI_CAPTURE")+QString("/retask%1.png").arg(width));
+        auto key=analysis->property("retask").toMap().value("key");
+        if (key.isValid()) {
+            auto map = ui->findChild<QObject *>("retaskPage");
+            CHECK(map);
+            CHECK(QMetaObject::invokeMethod(map,"pickPlug",Q_ARG(QVariant,QVariant(0))));
+            CHECK(map->property("byJack").toBool());
+            CHECK(QMetaObject::invokeMethod(map,"pickChannel",Q_ARG(QVariant,QVariant(0))));
+            CHECK(!map->property("byJack").toBool() && map->property("wireIndex").toInt()==0);
+            auto dialog=ui->findChild<QObject *>("verification");
+            for (int id : {30,82}) {
+                if (!analysis->property("retask").toMap()["pending"].toList().contains(id)) continue;
+                CHECK(QMetaObject::invokeMethod(dialog,"openReview",Q_ARG(QVariant,QVariant(id)),Q_ARG(QVariant,QVariant(true))));
+                QTest::qWait(90);
+                CHECK(dialog->property("visible").toBool());
+                if (qEnvironmentVariableIsSet("KVIRT_UI_CAPTURE"))
+                    win.grabWindow().save(qEnvironmentVariable("KVIRT_UI_CAPTURE")+QString("/retask-%1-%2.png").arg(id).arg(width));
+                CHECK(QMetaObject::invokeMethod(dialog,"close"));
+            }
+            CHECK(click("retaskRequirements"));
+            QTest::qWait(150);
+            auto list=ui->findChild<QObject *>("profileRequirements");
+            CHECK(list && list->property("visible").toBool() && list->property("count").toInt()>0);
+            if (qEnvironmentVariableIsSet("KVIRT_UI_CAPTURE"))
+                win.grabWindow().save(qEnvironmentVariable("KVIRT_UI_CAPTURE")+QString("/needed%1.png").arg(width));
+            CHECK(click("returnToRetask"));
+            CHECK(analysis->property("retask").toMap().value("key")==key);
+        }
+        CHECK(!analysis->property("testing").toBool());
+        CHECK(click("analysisTab"));
         search->setProperty("text","PCM");
         QTest::qWait(100);
         CHECK(click("devicesTab"));

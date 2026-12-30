@@ -252,6 +252,207 @@ private Q_SLOTS:
             QVERIFY(!pending);
         }
     }
+    void retaskProfiles()
+    {
+        auto h=reference();
+        h.token="physical";
+        h.pcms={{0,0,false,"PCM 0","closed",{},true},{2,0,false,"PCM 2","closed",{},false}};
+        Retask plan;
+        auto report=evaluate(h,{},{});
+        plan.update(h,report,{});
+        auto outputs=plan.view()["outputs"].toStringList();
+        const int surround=outputs.indexOf("Surround 5.1");
+        QVERIFY(surround>0 && !outputs.contains("Surround 7.1"));
+        plan.choose(surround,0);
+        QCOMPARE(plan.wiring().size(),3);
+        QVERIFY(plan.view()["variants"].toStringList().size()>=2);
+        auto key=plan.scope(82);
+        QList<Progress> live{{0,false,4,100,500,true},{2,false,2,500,901,true}};
+        QVERIFY(routeObserved(h.topology,live,plan.wiring()));
+        live[1].last=live[1].first;
+        QVERIFY(!routeObserved(h.topology,live,plan.wiring()));
+        QCOMPARE(plan.view()["outCount"].toInt(),6);
+        QVERIFY(plan.view()["pending"].toList().contains(59));
+        QVERIFY(plan.accepts(82,{0,1},{{0,4},{1,2}},{}));
+        QVERIFY(!plan.accepts(82,{0},{{0,4}},{}));
+        auto proof=observation(h,82,Done,Physical,"guide","answer","session");
+        proof["board"]=h.key;
+        proof["route"]=key;
+        proof["contacts"]=QStringList{"tip","ring","tip","ring","tip","ring"};
+        for (auto field : {"board","route","session"}) {
+            auto invalid=proof;
+            invalid.remove(field);
+            plan.update(h,report,{invalid});
+            QVERIFY(plan.view()["pending"].toList().contains(82));
+        }
+        auto partial=proof;
+        partial["state"]=Partial;
+        plan.update(h,report,{partial});
+        QVERIFY(plan.view()["pending"].toList().contains(82));
+        plan.update(h,report,{proof});
+        QVERIFY(!plan.view()["pending"].toList().contains(82));
+        QCOMPARE(plan.view()["contacts"].toStringList().size(),6);
+        h.pcms[0].advancing=false;
+        plan.update(h,report,{proof});
+        QVERIFY(plan.scope(82)!=key);
+        QVERIFY(!plan.view().contains("contacts"));
+        QCOMPARE(plan.view()["outputStatus"].toString(),validityName(Validity::Unknown));
+        h.pcms[0].advancing=true;
+        plan.update(h,report,{proof});
+        QCOMPARE(plan.scope(82),key);
+        plan.variant(1);
+        QVERIFY(key!=plan.scope(82));
+        QVERIFY(plan.view()["pending"].toList().contains(82));
+        QVERIFY(!plan.view().contains("contacts"));
+        plan.variant(0);
+        proof["config"]="expired";
+        plan.update(h,report,{proof});
+        QCOMPARE(plan.view()["status"].toString(),validityName(Validity::Stale));
+        plan.choose(outputs.indexOf("6 canais com cópias"),0);
+        QCOMPARE(plan.wiring().size(),5);
+        QCOMPARE(plan.view()["outCount"].toInt(),6);
+        QCOMPARE(plan.wiring()[3].first,plan.wiring()[4].first);
+        QCOMPARE(plan.wiring()[1].first,plan.wiring()[2].first);
+        QVERIFY(plan.accepts(82,{0,1},{{0,4},{1,2}},{}));
+        int same=outputs.indexOf("Mono repetido em vários jacks");
+        QVERIFY(same>0);
+        plan.choose(same,0);
+        QCOMPARE(plan.view()["outCount"].toInt(),1);
+        QVERIFY(plan.wiring().size()>=2);
+        for (auto &c : plan.wiring()) QCOMPARE(c.first,0);
+        plan.choose(outputs.indexOf("2 saídas mono independentes"),0);
+        QCOMPARE(plan.wiring().size(),2);
+        QVERIFY(plan.wiring()[0].route.converter!=plan.wiring()[1].route.converter);
+        h.ambiguous=true;
+        plan.update(h,report,{});
+        QVERIFY(plan.view().isEmpty() && plan.wiring().isEmpty());
+    }
+    void retaskDuplex()
+    {
+        auto h=reference();
+        h.token="card";
+        h.topology.parse("Address: 1\nNode 0x08 [Audio Input] wcaps 0x10051b: Stereo\n Connection: 1\n 0x1a\n");
+        h.solution=solve(h.topology);
+        Retask plan;
+        plan.update(h,evaluate(h,{},{}),{});
+        auto out=plan.scope(82);
+        plan.choose(1,1);
+        QCOMPARE(plan.scope(82),out);
+        QCOMPARE(plan.wiring().size(),2);
+        QVERIFY(plan.view()["pending"].toList().contains(50));
+        QVERIFY(plan.scope(50)!=plan.scope(82));
+        auto pins=plan.pins(30);
+        QCOMPARE(pins,QStringList({"1/0x14=out","1/0x1a=in"}));
+        QVERIFY(validatePins(h,pins,true));
+        QVERIFY(!validatePins(h,pins,false));
+        QVERIFY(!validatePins(h,{"1/0x14=out","1/0x14=in"},true));
+        QVERIFY(!validatePins(h,{"1/0x14=in"},true));
+        QVERIFY(!validatePins(h,{"1/0x14=out=extra"},true));
+        QVERIFY(!validatePins(h,{"1/0x1c=out"},true));
+        QVERIFY(!validatePins(h,{"1/0xff=out"},true));
+        QVERIFY(!plan.accepts(30,{},{},{"1/0x14=out"}));
+        QVERIFY(plan.accepts(30,{},{},pins));
+        h.solution.routes.removeIf([](const Route &r){ return !r.capture && r.jack!="1/0x1a"; });
+        h.config="B";
+        plan.update(h,evaluate(h,{},{}),{});
+        plan.choose(1,1);
+        QVERIFY(plan.wiring().isEmpty());
+        QCOMPARE(plan.view()["status"].toString(),validityName(Validity::Incompatible));
+    }
+    void selectionLifetime()
+    {
+        QTemporaryDir dir;
+        auto write=[&](const QString &path, const QString &content) {
+            QFile f(dir.path()+path);
+            QVERIFY(QDir().mkpath(QFileInfo(f).absolutePath()));
+            QVERIFY(f.open(QIODevice::WriteOnly));
+            f.write(content.toUtf8());
+        };
+        for (QString card : {"card0","card1"}) {
+            write("/proc/asound/"+card+"/id",card);
+            write("/proc/asound/"+card+"/stream0","USB\nPlayback:\n Channels: 9");
+            write("/sys/class/sound/"+card+"/device/uevent","DEVTYPE=usb_interface\nPRODUCT=1/2/3");
+        }
+        AnalysisController controller{AlsaInventory(dir.path())};
+        controller.activate(true);
+        QTRY_VERIFY(!controller.reading());
+        QCOMPARE(controller.index(),0);
+        const auto old=controller.reviewProfile(82)["token"].toString();
+        QVERIFY(!old.isEmpty());
+        controller.refresh();
+        controller.select(1);
+        QVERIFY(controller.retask().isEmpty());
+        QTRY_VERIFY(!controller.reading());
+        QCOMPARE(controller.index(),1);
+        QVERIFY(controller.reviewProfile(82)["token"].toString()!=old);
+        QVERIFY(QDir(dir.path()+"/sys/class/sound/card1").removeRecursively());
+        controller.refresh();
+        QTRY_VERIFY(!controller.reading());
+        QCOMPARE(controller.index(),-1);
+        QVERIFY(controller.retask().isEmpty());
+        QVERIFY(controller.review(82).isEmpty());
+        controller.select(0);
+        QTRY_VERIFY(!controller.reading());
+        QVERIFY(controller.reviewProfile(82)["token"].toString()!=old);
+        controller.start(82,old,{},{},{},48000,false);
+        QVERIFY(!controller.testing());
+        QVERIFY(!controller.message().isEmpty());
+    }
+    void largeMap()
+    {
+        Hardware h;
+        h.bus="USB";
+        h.index=1;
+        h.token="unit";
+        h.config="layout";
+        h.usb << "stream0\nPlayback:\n Interface 1\n Altset 1\n Channels: 64\n Altset 2\n Channels: 64\nCapture:\n Interface 2\n Channels: 9";
+        Retask plan;
+        plan.update(h,evaluate(h,{},{}),{});
+        QCOMPARE(plan.view()["outputs"].toStringList().size(),2);
+        plan.choose(1,1);
+        QCOMPARE(plan.view()["outCount"].toInt(),64);
+        QCOMPARE(plan.view()["inCount"].toInt(),9);
+        QCOMPARE(plan.wiring().size(),2);
+        QCOMPARE(plan.wiring()[0].count,64);
+        QVERIFY(plan.pins(30).isEmpty());
+        QCOMPARE(plan.view()["status"].toString(),validityName(Validity::Unknown));
+        plan.update({}, {}, {});
+        QVERIFY(plan.view().isEmpty());
+    }
+    void wideProbe()
+    {
+        Hardware h;
+        h.pcms={{0,0,false},{1,0,false}};
+        Request req;
+        req.id=82;
+        req.selected={0};
+        PcmBlock buffer;
+        for (int channels : {9,64}) {
+            req.widths[0]=channels;
+            QVERIFY(probeLimit(h,req).isEmpty());
+            QVERIFY(durationMs(82,channels)>300*channels);
+            for (int bits : {16,24,32}) {
+                for (int stride=bits/8;stride<=4;++stride) {
+                    QVERIFY(buffer.resize(channels,stride,bits));
+                    QCOMPARE(buffer.bytes.size(),channels*stride*PcmBlock::frames);
+                    for (int frame=0;frame<PcmBlock::frames;++frame)
+                        for (int i=0;i<channels;++i)
+                            buffer.put(frame*channels+i,(i+1)*(frame%2?1:-1));
+                    for (int frame=0;frame<PcmBlock::frames;++frame)
+                        for (int i=0;i<channels;++i)
+                            QCOMPARE(buffer.get(frame*channels+i)*32768.,(i+1)*(frame%2?1:-1));
+                }
+            }
+        }
+        QVERIFY(!buffer.resize(0,2,16));
+        QVERIFY(!buffer.resize(INT_MAX,4,32));
+        QVERIFY(!buffer.resize(64,2,24));
+        req.selected={0,1};
+        req.widths[0]=probeBudget;
+        QVERIFY(probeLimit(h,req).contains("Teste indisponível"));
+        QVERIFY(!simultaneous({{0,false,64,1,128,true}},false,2));
+        QCOMPARE(ReturnProbe::spacing(64),16.5);
+    }
     void rollback()
     {
         RestoreGuard::Plan plan{{0,Field::Direction,32,64},{1,Field::Left,12,11},{2,Field::Right,12,140}};

@@ -7,6 +7,12 @@ import org.kde.kirigami as Kirigami
 ColumnLayout {
     id: view
     signal verify(int id)
+    signal profileTest(int id)
+    signal returnToMap()
+    property string scopeKey: ""
+    readonly property var plan: backend.retask
+    readonly property bool scoped: scopeKey.length > 0 && plan.key === scopeKey
+    onScopedChanged: if (!scoped) scopeKey = ""
     Layout.minimumWidth: 0
     Layout.minimumHeight: 0
     Layout.leftMargin: Kirigami.Units.smallSpacing
@@ -91,13 +97,61 @@ ColumnLayout {
         Layout.fillWidth: true
         Layout.fillHeight: true
         icon.name: "audio-card"
-        text: view.backend.reading ? i18n("Lendo a placa…") : i18n("Nenhuma placa física")
+        text: view.backend.reading ? i18n("Lendo a placa…") : view.backend.cards.length ? i18n("Selecione uma placa física") : i18n("Nenhuma placa física")
         explanation: i18n("Conecte uma placa ALSA e atualize a análise.")
+    }
+    RowLayout {
+        visible: view.scoped
+        C.Button {
+            objectName: "returnToRetask"
+            icon.name: "go-previous"
+            text: i18n("Voltar ao Retask")
+            onClicked: view.returnToMap()
+        }
+        Paragraph {
+            text: i18n("%1 pendências do perfil", view.plan.pending?.length || 0)
+            font.bold: true
+        }
+    }
+    Paragraph {
+        visible: view.scoped
+        text: view.backend.message || i18n("As leituras são automáticas. Revise cada ensaio antes de iniciar.")
+    }
+    ListView {
+        objectName: "profileRequirements"
+        visible: view.scoped
+        Layout.fillWidth: true
+        Layout.fillHeight: true
+        clip: true
+        reuseItems: true
+        C.ScrollBar.vertical: C.ScrollBar {}
+        model: view.scoped ? view.plan.pending || [] : []
+        delegate: ColumnLayout {
+            required property int modelData
+            readonly property var entry: view.results[modelData - 1] || ({})
+            readonly property bool passive: entry.mode === view.backend.modes[0]
+            width: ListView.view.width - Kirigami.Units.largeSpacing
+            RowLayout {
+                Paragraph { font.bold: true; text: entry.title || "" }
+                C.Button {
+                    visible: !passive
+                    enabled: view.ready && !view.backend.reading
+                    text: i18n("Revisar…")
+                    onClicked: view.profileTest(modelData)
+                }
+            }
+            Paragraph {
+                text: passive ? (entry.answer || "").slice(0,220) :
+                    (view.plan.requirements?.[modelData] || i18n("Pendente")) +
+                    " · " + (entry.criterion || "")
+            }
+            Kirigami.Separator { Layout.fillWidth: true }
+        }
     }
     C.ScrollView {
         id: scroll
         objectName: "analysisScroll"
-        visible: view.results.length > 0
+        visible: view.results.length > 0 && !view.scoped
         Layout.fillWidth: true
         Layout.fillHeight: true
         contentWidth: availableWidth

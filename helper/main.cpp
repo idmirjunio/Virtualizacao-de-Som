@@ -1,6 +1,7 @@
 // Privileged, one-shot HDA service. No file names, verbs or values supplied by the client.
 #include "analysis/inventory.h"
 #include "verification/restore.h"
+#include "verification/probe.h"
 #include <QCoreApplication>
 #include <QElapsedTimer>
 #include <QFile>
@@ -29,10 +30,10 @@ static int verb(int fd, int nid, unsigned code, unsigned payload)
 int main(int argc, char **argv)
 {
     QCoreApplication app(argc,argv);
-    if (geteuid()!=0 || argc!=4) return 1;
+    if (geteuid()!=0 || argc!=5) return 1;
     const auto args = app.arguments();
     const QString action = args[1], token = args[2], target = args[3];
-    if (!QStringList{"out","in","gain","mute","split","recover"}.contains(action)) return 1;
+    if (!QStringList{"out","in","map","gain","mute","split","recover"}.contains(action)) return 1;
     Hardware h;
     AlsaInventory inventory;
     for (auto device : inventory.cards({}))
@@ -84,16 +85,19 @@ int main(int argc, char **argv)
         }
         return guard.restore(plan)?0:3;
     }
+    if (h.pinSignature()!=args[4]) return 2;
     auto targets = target.split(',');
+    if (action=="map" && !validatePins(h,targets,true)) return 2;
     if (targets.isEmpty() || targets.size()>16 || targets.removeDuplicates()) return 2;
     bool changed = false;
     QString common;
-    for (const auto &id : targets) {
+    for (const auto &entry : targets) {
+        const auto id=action=="map"?entry.section('=',0,0):entry;
         const auto w = h.topology.nodes.value(id);
         auto nid = id.section('/',1).toInt(&ok,0);
         if (!ok || nid<2 || nid>127 || w.digital || w.width!=2) return 2;
-        if (action=="out" || action=="in") {
-            bool input = action=="in";
+        if (action=="out" || action=="in" || action=="map") {
+            bool input = action=="in" || (action=="map" && entry.endsWith("=in"));
             if (!w.external || !w.has(input?"IN":"OUT") ||
                 !std::any_of(h.solution.routes.cbegin(),h.solution.routes.cend(),[&](const Route &r){
                     return r.jack==id && r.capture==input;

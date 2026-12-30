@@ -22,6 +22,7 @@ struct Hardware {
     Topology topology;
     Solution solution;
     QString label() const;
+    QString pinSignature() const;
     bool sameDevice(const Hardware &other) const;
 };
 class AlsaInventory {

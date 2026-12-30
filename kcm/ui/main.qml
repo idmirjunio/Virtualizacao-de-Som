@@ -14,7 +14,10 @@ KCM.AbstractKCM {
             id: tabs
             objectName: "tabs"
             Layout.fillWidth: true
-            onCurrentIndexChanged: kcm.analysis.activate(currentIndex === 1)
+            onCurrentIndexChanged: {
+                kcm.analysis.activate(currentIndex > 0)
+                if (currentIndex !== 1 && analyses) analyses.scopeKey = ""
+            }
             QQC2.TabButton {
                 objectName: "devicesTab"
                 text: i18n("Dispositivos virtuais")
@@ -22,6 +25,11 @@ KCM.AbstractKCM {
             QQC2.TabButton {
                 objectName: "analysisTab"
                 text: i18n("Análises e Verificações")
+            }
+            QQC2.TabButton {
+                objectName: "retaskTab"
+                width: implicitWidth + Kirigami.Units.gridUnit
+                text: i18n("Retask")
             }
         }
         GridLayout {
@@ -45,7 +53,19 @@ KCM.AbstractKCM {
         anchors.fill: parent
         currentIndex: tabs.currentIndex
         VirtualDevicesPage {}
-        AnalysisPage { onVerify: id => verification.begin(id) }
+        AnalysisPage {
+            id: analyses
+            onVerify: id => verification.begin(id)
+            onProfileTest: id => verification.openReview(id, true)
+            onReturnToMap: tabs.setCurrentIndex(2)
+        }
+        RetaskPage {
+            onRequirements: {
+                analyses.scopeKey = kcm.analysis.retask.key
+                tabs.setCurrentIndex(1)
+            }
+            onTest: id => verification.openReview(id, true)
+        }
     }
     VerificationDialog {
         id: verification
