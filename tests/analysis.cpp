@@ -45,20 +45,24 @@ class AnalysisTest : public QObject
 private Q_SLOTS:
     void catalogue()
     {
-        QCOMPARE(catalog().size(),108);
+        QCOMPARE(catalog().size(),106);
         QCOMPARE(groupNames().size(),12);
         QList<int> counts{0,0,0}, groups(12,0), stages(6,0);
-        int id = 0;
+        int previous = 0;
         for (auto &c : catalog()) {
-            QCOMPARE(c.id,++id);
+            QVERIFY(c.id>previous && c.id<=108);
+            previous=c.id;
+            QCOMPARE(findCheck(c.id),&c);
+            QCOMPARE(manualOnly(c.id),c.id==15);
             QVERIFY(!c.name.isEmpty() && !c.criterion.isEmpty());
             ++counts[int(c.mode)];
             ++groups[c.group-1];
             ++stages[c.stage-1];
         }
-        QCOMPARE(counts,QList<int>({66,16,26}));
-        QCOMPARE(groups,QList<int>({7,7,7,9,10,10,10,8,10,12,9,9}));
-        QCOMPARE(stages,QList<int>({22,35,4,12,26,9}));
+        for (int id : {-1,0,90,91,109}) QVERIFY(!findCheck(id));
+        QCOMPARE(counts,QList<int>({69,16,21}));
+        QCOMPARE(groups,QList<int>({7,7,7,9,10,10,10,8,10,11,8,9}));
+        QCOMPARE(stages,QList<int>({23,37,4,12,21,9}));
     }
     void alc662()
     {
@@ -71,12 +75,41 @@ private Q_SLOTS:
         QCOMPARE(report.metrics[0].toMap()["declared"].toString(),"5");
         QCOMPARE(report.metrics[1].toMap()["declared"].toString(),"3");
         QCOMPARE(report.metrics[3].toMap()["declared"].toString(),"6");
-        QCOMPARE(report.rows[13].toMap()["proof"].toInt(),int(Estimated));
-        QCOMPARE(report.rows[73].toMap()["state"].toInt(),int(Partial));
+        QCOMPARE(report.row(14)["proof"].toInt(),int(Estimated));
+        QCOMPARE(report.row(74)["state"].toInt(),int(Partial));
         for (auto row : report.rows) {
             QVERIFY(row.toMap()["proof"]!=Physical);
             QVERIFY(!row.toMap()["answer"].toString().isEmpty());
         }
+    }
+    void automaticConnectors()
+    {
+        Hardware h;
+        h.topology.parse("Address: 1\nNode 0x14 [Pin Complex] wcaps 0x1: Stereo\n"
+            " Pin Default 0x1: [Jack] Mic at Ext Rear\n Conn = 1/8, Color = Pink\n Pin-ctls: 0x40: OUT\n"
+            "Node 0x15 [Pin Complex] wcaps 0x201: Digital\n Pin Default 0x2: [Jack] HDMI at Ext Front\n"
+            "Node 0x16 [Pin Complex] wcaps 0x1: Stereo\n Pin Default 0x3: [Fixed] Speaker at Int N/A\n");
+        auto report=evaluate(h,{},{});
+        for (int id : {17,18}) {
+            auto row=report.row(id);
+            QCOMPARE(row["state"].toInt(),int(Done));
+            QCOMPARE(row["proof"].toInt(),int(Declared));
+            const auto answer=row["answer"].toString();
+            QVERIFY(answer.contains("1/0x14"));
+            QVERIFY(!answer.contains("1/0x15") && !answer.contains("1/0x16"));
+        }
+        QVERIFY(report.row(17)["answer"].toString().contains("traseira"));
+        const auto original=report.row(18)["answer"].toString();
+        QVERIFY(original.contains("Microfone") && original.contains("Rosa") && original.contains("saída"));
+        auto &jack=h.topology.nodes["1/0x14"];
+        jack.pin="0x1: [Jack] Mic at Ext N/A";
+        jack.color="Conn = 1/8, Color = Unknown";
+        report=evaluate(h,{},{});
+        QCOMPARE(report.row(17)["state"].toInt(),int(Partial));
+        QCOMPARE(report.row(17)["proof"].toInt(),int(Unknown));
+        QCOMPARE(report.row(18)["state"].toInt(),int(Partial));
+        QCOMPARE(report.row(18)["proof"].toInt(),int(Declared));
+        QVERIFY(report.row(18)["answer"].toString().contains("Microfone"));
     }
     void selectors()
     {
@@ -103,9 +136,16 @@ private Q_SLOTS:
         QCOMPARE(report.metrics[3].toMap()["declared"].toString(),"4");
         QVERIFY(report.metrics[1].toMap()["declared"].toString().toInt()==0);
         QVERIFY(report.metrics[1].toMap()["declared"].toString()!="0");
-        QCOMPARE(report.rows[69].toMap()["state"].toInt(),int(Done));
-        QCOMPARE(report.rows[70].toMap()["state"].toInt(),int(Partial));
-        QCOMPARE(report.rows[26].toMap()["state"].toInt(),int(Inapplicable));
+        QCOMPARE(report.row(70)["state"].toInt(),int(Done));
+        QCOMPARE(report.row(71)["state"].toInt(),int(Partial));
+        for (int id : {17,18,27}) QCOMPARE(report.row(id)["state"].toInt(),int(Inapplicable));
+        QCOMPARE(report.row(20)["state"].toInt(),int(Partial));
+        QCOMPARE(report.row(20)["proof"].toInt(),int(Unknown));
+        h.controls={"USB Headphone Jack #0 = 1"};
+        auto sensor=evaluate(h,{},{}).row(20);
+        QCOMPARE(sensor["state"].toInt(),int(Done));
+        QCOMPARE(sensor["proof"].toInt(),int(Observed));
+        QVERIFY(sensor["answer"].toString().contains("USB Headphone Jack #0 · conectado"));
     }
     void inventory()
     {
@@ -148,7 +188,7 @@ private Q_SLOTS:
         for (int i : {3,4}) QCOMPARE(report.metrics[i].toMap()["current"].toString(),"8");
         h.session.interfaces["1"].ports.remove(3);
         report = evaluate(h,{},{});
-        QCOMPARE(report.rows[61].toMap()["state"].toInt(),int(Partial));
+        QCOMPARE(report.row(62)["state"].toInt(),int(Partial));
         QVERIFY(report.metrics[4].toMap()["current"].toString()!="8");
     }
     void flows()
@@ -189,6 +229,82 @@ private Q_SLOTS:
         QCOMPARE(good.frequency(),600);
         QVERIFY(std::abs(good.rms()-0.035355)<0.00001);
     }
+    void beepLimits()
+    {
+        for (int id : {21,28,41,43,46,47,48,79,80,82,83,84,86}) QVERIFY(hasBeeps(id));
+        for (int id : {0,15,17,18,20,29,42,49,50,53,81,85,87,88,89,90,91,109}) {
+            QVERIFY(!hasBeeps(id));
+            QVERIFY(!beepProblem(id,2,{-40,2,2}).isEmpty());
+            QVERIFY(!beepProblem(id,2,{-25,1,2}).isEmpty());
+        }
+        QCOMPARE(durationMs(82,2),3400);
+        QCOMPARE(durationMs(82,2,{-40,3,2}),5930);
+        QCOMPARE(durationMs(48,3,{-40,3,2}),6110);
+        QCOMPARE(durationMs(87,2),5100);
+        QCOMPARE(durationMs(88,2),6000);
+        QVERIFY(beepProblem(82,0,{-20,10,5}).isEmpty());
+        QVERIFY(beepProblem(28,2,{-60,3,2}).isEmpty());
+        QVERIFY(!beepProblem(46,2,{-40,4,3}).isEmpty());
+        QVERIFY(!beepProblem(82,64,{-20,10,5}).isEmpty());
+        Hardware h;
+        h.pcms={{0,0,false}};
+        Request req;
+        req.id=82;
+        req.selected={0};
+        for (auto settings : QList<Beeps>{{-61,1,2},{-19,1,2},{-30,0,1},{-30,11,1},{-40,2,0},{-40,2,6}}) {
+            req.beeps=settings;
+            QVERIFY(!probeLimit(h,req).isEmpty());
+        }
+        req.beeps={};
+        req.id=89;
+        req.liveLevel=std::make_shared<std::atomic<int>>(-40);
+        QVERIFY(!probeLimit(h,req).isEmpty());
+    }
+    void beepPulses()
+    {
+        for (int rate : {44100,48000,96000}) {
+            // One order is used across every PCM. Position 1 starts 300 ms after position 0.
+            const auto ms=[rate](int t){ return rate*t/1000; };
+            BeepSequence stereo(82,rate,2,{-40,2,1});
+            BeepSequence together(48,rate,2,{-40,2,1});
+            auto peak=[&](const BeepSequence &sequence,int position,int start,int end) {
+                int value=0;
+                for (int i=ms(start);i<ms(end);++i)
+                    value=qMax(value,std::abs(int(sequence.sample(i,position))));
+                return value;
+            };
+            QCOMPARE(peak(stereo,0,0,200),0);
+            QVERIFY(peak(stereo,0,200,201)<34);
+            QCOMPARE(peak(stereo,0,220,290),327);
+            QVERIFY(peak(stereo,0,309,310)<34);
+            QCOMPARE(peak(stereo,0,310,1610),0);
+            QCOMPARE(peak(stereo,1,0,500),0);
+            QCOMPARE(peak(stereo,1,510,600),327);
+            QCOMPARE(peak(stereo,1,610,1610),0);
+            QCOMPARE(peak(stereo,0,2900,3500),0);
+            QCOMPARE(peak(together,0,210,300),327);
+            QCOMPARE(peak(together,1,210,300),327);
+            QCOMPARE(peak(together,0,310,1490),0);
+            QCOMPARE(peak(together,1,310,380),0);
+            QCOMPARE(peak(together,1,390,480),327);
+            QCOMPARE(peak(together,1,490,1490),0);
+            for (int pos : {0,1}) {
+                for (int i=ms(200); i<ms(610); ++i)
+                    if (stereo.sample(i,pos)!=stereo.sample(i+ms(1410),pos)) QFAIL("Ordem alterada na repetição");
+                for (int i=ms(200); i<ms(490); ++i)
+                    if (together.sample(i,pos)!=together.sample(i+ms(1290),pos)) QFAIL("Contagem alterada na repetição");
+            }
+            // A live change ramps over 10 ms without a discontinuity on the first frame.
+            const int change=ms(231);
+            const auto before=stereo.sample(change,0);
+            stereo.setLevel(change,-20);
+            QCOMPARE(stereo.sample(change,0),before);
+            QVERIFY(peak(stereo,0,231,232)<630);
+            QVERIFY(peak(stereo,0,245,270)>3200);
+            stereo.setLevel(ms(270),-60);
+            QCOMPARE(peak(stereo,0,280,300),32);
+        }
+    }
     void loopback()
     {
         ReturnProbe meter(48000,{1,0}), quiet(48000,{1,0});
@@ -221,6 +337,10 @@ private Q_SLOTS:
             }
         }
         h.ambiguous = true;
+        for (int id : {0,90,91,109}) {
+            request.id=id;
+            QVERIFY(runSession(h,request,stop).isEmpty());
+        }
         request.id = 53;
         QCOMPARE(runSession(h,request,stop).first().toMap()["state"].toInt(),int(Blocked));
     }
@@ -256,6 +376,7 @@ private Q_SLOTS:
     {
         auto h=reference();
         h.token="physical";
+        h.overrides={"driver_pin_configs"};
         h.pcms={{0,0,false,"PCM 0","closed",{},true},{2,0,false,"PCM 2","closed",{},false}};
         Retask plan;
         auto report=evaluate(h,{},{});
@@ -272,6 +393,9 @@ private Q_SLOTS:
         live[1].last=live[1].first;
         QVERIFY(!routeObserved(h.topology,live,plan.wiring()));
         QCOMPARE(plan.view()["outCount"].toInt(),6);
+        // The missing BIOS data (092) and available override (093) follow the retired IDs.
+        const auto pending=plan.view()["pending"].toList();
+        QVERIFY(pending.contains(92) && !pending.contains(93) && !pending.contains(94));
         QVERIFY(plan.view()["pending"].toList().contains(59));
         QVERIFY(plan.accepts(82,{0,1},{{0,4},{1,2}},{}));
         QVERIFY(!plan.accepts(82,{0},{{0,4}},{}));
@@ -484,6 +608,36 @@ private Q_SLOTS:
             QCOMPARE(state,QList<int>({32,12,12}));
         }
     }
+    void legacyConnectorHistory()
+    {
+        const auto h=reference();
+        QVariantList history;
+        for (int id : {17,18,20,90,91}) {
+            auto old=observation(h,id,Done,Physical,"manual","legacy-note","old");
+            old["manual"]=true;
+            history << old;
+        }
+        const auto report=evaluate(h,history,{});
+        for (int id : {17,18,20}) {
+            const auto row=report.row(id);
+            QCOMPARE(row["mode"].toString(),modes().at(int(Mode::Automatic)));
+            QCOMPARE(row["stage"].toInt(),id==20?1:2);
+            QVERIFY(!row["interactive"].toBool() && !row["manualAvailable"].toBool());
+            QVERIFY(!row["answer"].toString().contains("legacy-note"));
+            QVERIFY(row["proof"].toInt()!=Physical);
+        }
+        for (int id : {90,91}) QVERIFY(report.row(id).isEmpty());
+        const auto checks=QJsonDocument::fromJson(report.serialize(h,true)).object()["checks"].toArray();
+        QCOMPARE(checks.size(),catalog().size());
+        for (int i=0;i<checks.size();++i) {
+            const int id=catalog().at(i).id;
+            QCOMPARE(checks.at(i).toObject()["id"].toInt(),id);
+            QCOMPARE(report.row(id)["id"].toInt(),id);
+        }
+        const auto text=report.serialize(h,false);
+        QVERIFY(!text.contains("090 ·") && !text.contains("091 ·"));
+        QVERIFY(text.contains("100 ·") && text.contains("108 ·"));
+    }
     void privacy()
     {
         QTemporaryDir root;
@@ -501,11 +655,11 @@ private Q_SLOTS:
         QCOMPARE(saved.history.size(),1);
         h.config="B";
         auto r = evaluate(h,saved.history,{});
-        QCOMPARE(r.rows[42].toMap()["state"].toInt(),int(Stale));
-        QCOMPARE(r.rows[42].toMap()["proof"].toInt(),int(Unknown));
+        QCOMPARE(r.row(43)["state"].toInt(),int(Stale));
+        QCOMPARE(r.row(43)["proof"].toInt(),int(Unknown));
         auto bytes = r.serialize(h,true);
         QVERIFY(!bytes.contains("private"));
-        QCOMPARE(QJsonDocument::fromJson(bytes).object()["checks"].toArray().size(),108);
+        QCOMPARE(QJsonDocument::fromJson(bytes).object()["checks"].toArray().size(),106);
         QVERIFY(saved.clear());
         QVERIFY(EvidenceStore(h).history.isEmpty());
     }

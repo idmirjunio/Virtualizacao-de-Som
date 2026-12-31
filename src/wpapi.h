@@ -54,5 +54,6 @@ const gchar *wp_metadata_find(WpMetadata *, guint32, const gchar *, const gchar 
 void wp_global_proxy_request_destroy(WpGlobalProxy *);
 WpNode *wp_node_new_from_factory(WpCore *, const gchar *, WpProperties *);
 void wp_object_activate(WpObject *, guint, GCancellable *, GAsyncReadyCallback, gpointer);
+gboolean wp_object_activate_finish(WpObject *, GAsyncResult *, GError **);
 }
 #endif

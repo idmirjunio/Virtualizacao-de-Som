@@ -19,6 +19,25 @@ QString readText(const QString &path)
     if (!f.open(QIODevice::ReadOnly)) return {};
     return QString::fromUtf8(f.read(1024*1024)).trimmed();
 }
+QMap<QString,std::optional<bool>> jackStates(const QStringList &controls)
+{
+    // ALSA also exposes settings such as "Jack Mode" and "Jack Detect".
+    static const QRegularExpression jackName(R"((?:^| )Jack(?: #\d+)?$)");
+    QMap<QString,std::optional<bool>> states;
+    for (const auto &line : controls) {
+        const auto name = line.section(" = ",0,0).trimmed();
+        if (!jackName.match(name).hasMatch()) continue;
+        const auto value = line.section(" = ",1).trimmed();
+        std::optional<bool> connected;
+        // Phantom jacks represent fixed connections without a presence sensor.
+        if (!name.contains("Phantom Jack") && (value=="0" || value=="1"))
+            connected = value=="1";
+        if (states.contains(name) && states.value(name)!=connected)
+            connected.reset();
+        states.insert(name,connected);
+    }
+    return states;
+}
 static QString field(const QString &data, const QString &key)
 {
     for (auto line : data.split('\n'))
@@ -153,6 +172,7 @@ static void controls(Hardware &h)
                     values << QString::number(v.value.integer.value[i]);
             }
         }
+        if (values.isEmpty() && name.endsWith("Jack")) values << "?";
         if (!values.isEmpty()) h.controls << QString("%1 #%2 = %3").arg(name).arg(id.index).arg(values.join("/"));
     }
 }

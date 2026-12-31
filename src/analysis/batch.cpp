@@ -44,7 +44,9 @@ bool batchable(int id) { return stages.contains(id) || negotiationIds.contains(i
 int coveredChecks(int id) { return id==53 ? negotiationIds.size() : 1; }
 QString stepName(int id)
 {
-    return id==53 ? i18n("Canais, taxas e formatos") : catalog().at(id-1).name;
+    if (id==53) return i18n("Canais, taxas e formatos");
+    const auto *check = findCheck(id);
+    return check ? check->name : QString{};
 }
 
 int BatchPlan::seconds(int stage) const

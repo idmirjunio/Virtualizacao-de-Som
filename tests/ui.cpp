@@ -26,6 +26,12 @@ static QQuickItem *visibleItem(QQuickItem *parent, const QString &name)
     return nullptr;
 }
 
+static QVariantMap dialogInfo(QObject *dialog)
+{
+    const auto info=dialog->property("info");
+    return info.metaType()==QMetaType::fromType<QJSValue>() ? info.value<QJSValue>().toVariant().toMap() : info.toMap();
+}
+
 // A passive scan can start and finish within one turn of the event loop.
 // Observe each notification so a brief disabled state cannot escape the test.
 class RefreshWatch final : public QObject {
@@ -127,9 +133,7 @@ int main(int argc, char **argv)
         auto capture=visible("batchCapture"), repeat=visible("batchRepeat");
         CHECK(start && cancel && capture && repeat);
         CHECK(!capture->property("checked").toBool() && !repeat->property("checked").toBool());
-        auto info=review->property("info");
-        if (info.metaType()==QMetaType::fromType<QJSValue>()) info=info.value<QJSValue>().toVariant();
-        const auto preview=info.toMap();
+        const auto preview=dialogInfo(review);
         CHECK(preview.contains("scoped") && preview.value("scoped").toBool()==scoped);
         CHECK(start->isEnabled()==(preview.value("active").toInt()>0 && preview.value("reason").toString().isEmpty()));
         if (!scoped && repeat->isEnabled()) CHECK(stableDuringRefresh({"batchRepeat"})==0);
@@ -153,7 +157,17 @@ int main(int argc, char **argv)
         CHECK(QTest::qWaitFor(idle,2500));
         auto cards = analysis->property("cards").toStringList();
         if (!cards.isEmpty()) {
-            CHECK(analysis->property("checks").toList().size()==108);
+            const auto checks=analysis->property("checks").toList();
+            CHECK(checks.size()==106);
+            for (const auto &check : checks) {
+                const auto row=check.toMap();
+                const auto id=row.value("id").toInt();
+                CHECK(id!=90 && id!=91);
+                if (id==17 || id==18 || id==20) {
+                    CHECK(row.value("mode")==analysis->property("modes").toStringList().first());
+                    CHECK(!row.value("manualAvailable").toBool() && !row.value("interactive").toBool());
+                }
+            }
             // The default card and the HDA card can have different availability.
             if (width==720 && cards.size()>1 && analysis->property("index").toInt()>=0) {
                 snapshot("summary-initial");
@@ -186,18 +200,85 @@ int main(int argc, char **argv)
             CHECK(QMetaObject::invokeMethod(step,"click"));
             auto dialog = ui->findChild<QObject *>("verification");
             CHECK(dialog && dialog->property("visible").toBool() && dialog->property("writing").toBool());
+            CHECK(dialogInfo(dialog)["id"].toInt()==15);
+            auto response=visible("verificationResponse"), submit=visible("verificationSubmit");
+            CHECK(response && submit && !submit->isEnabled());
+            snapshot("count-015-");
+            CHECK(response->setProperty("text","3") && submit->isEnabled());
+            CHECK(response->setProperty("text","0") && !submit->isEnabled());
+            CHECK(response->setProperty("text","257") && !submit->isEnabled());
             CHECK(QMetaObject::invokeMethod(dialog,"close"));
+            CHECK(QTest::qWaitFor([&]{return !dialog->property("visible").toBool();},1000));
+            for (int id : {17,18,20,90,91}) {
+                CHECK(manual->setProperty("text",QString::number(id).rightJustified(3,'0')));
+                CHECK(QTest::qWaitFor([&]{return list->property("count").toInt()==0;},1000));
+                CHECK(QMetaObject::invokeMethod(dialog,"begin",Q_ARG(QVariant,QVariant(id))));
+                CHECK(!dialog->property("visible").toBool());
+            }
             CHECK(manual->setProperty("text",""));
             CHECK(visible("analysisBack") && click("analysisBack"));
             CHECK(visible("analysisDetails") && click("analysisDetails"));
             CHECK(visible("analysisSearch") && !visible("manualList"));
             snapshot("details");
-            for (int id : {50,53,28}) {
+            auto count=visible("analysisMatchCount");
+            CHECK(count);
+            for (const auto &term : {"090","091"}) {
+                CHECK(search->setProperty("text",term));
+                CHECK(count->property("text")=="0 / 106");
+            }
+            // Check labels and actions on both sides of the gaps in the catalogue.
+            for (int id : {17,18,20,92,96,108}) {
+                const auto term=QString::number(id).rightJustified(3,'0');
+                CHECK(search->setProperty("text",term));
+                const auto name="checkDetail"+QByteArray::number(id);
+                CHECK(QTest::qWaitFor([&]{return visible(name.constData());},1000));
+                CHECK(count->property("text")=="1 / 106");
+                auto detail=visible(name.constData());
+                auto label=detail->property("contentItem").value<QQuickItem *>();
+                CHECK(label && label->property("text").toString().startsWith(term));
+                CHECK(QMetaObject::invokeMethod(detail,"click"));
+                const auto action="reviewCheck"+QByteArray::number(id);
+                CHECK(bool(visible(action.constData()))==(id==96));
+                if (id==96) {
+                    CHECK(stableDuringRefresh({QString::fromLatin1(action)})==0);
+                    CHECK(QMetaObject::invokeMethod(visible(action.constData()),"click"));
+                    CHECK(dialog->property("visible").toBool() && dialogInfo(dialog)["id"].toInt()==96);
+                    CHECK(QMetaObject::invokeMethod(dialog,"close"));
+                }
+                if (id==17 || id==18 || id==20) snapshot("auto-"+term+"-");
+            }
+            CHECK(search->setProperty("text",""));
+            // Configure the listening test twice to verify defaults are restored on reopen.
+            for (int id : {50,53,28,21,43,43,82,49,87}) {
                 CHECK(QMetaObject::invokeMethod(dialog,"begin",Q_ARG(QVariant,QVariant(id))));
-                QTest::qWait(70);
-                CHECK(dialog->property("visible").toBool());
-                if (id==50 && qEnvironmentVariableIsSet("KVIRT_UI_CAPTURE"))
-                    win.grabWindow().save(qEnvironmentVariable("KVIRT_UI_CAPTURE")+QString("/review%1.png").arg(width));
+                CHECK(dialog->property("visible").toBool() && dialogInfo(dialog).value("id").toInt()==id);
+                const bool listening=QList<int>{21,28,43,82}.contains(id);
+                auto volume=visible("beepVolume"), repeat=visible("repeatBeeps");
+                CHECK(bool(volume)==listening && bool(repeat)==listening);
+                CHECK(!visible("beepPlays") && !visible("beepPause"));
+                if (listening) {
+                    CHECK(volume->property("from").toInt()==-60 && volume->property("to").toInt()==-20);
+                    CHECK(volume->property("value").toInt()==-40 && !repeat->property("checked").toBool());
+                }
+                if (id==43) {
+                    CHECK(volume->setProperty("value",-50) && volume->property("value").toInt()==-50);
+                    CHECK(QMetaObject::invokeMethod(repeat,"click") && repeat->property("checked").toBool());
+                    auto plays=visible("beepPlays"), pause=visible("beepPause");
+                    CHECK(plays && pause && plays->property("value").toInt()==3 && pause->property("value").toInt()==2);
+                    CHECK(plays->setProperty("value",4) && pause->setProperty("value",1));
+                    CHECK(dialog->property("levelDb").toInt()==-50 && dialog->property("plays").toInt()==4
+                        && dialog->property("pauseSeconds").toInt()==1);
+                    const auto pcms=dialogInfo(dialog)["pcms"].toList();
+                    if (!pcms.isEmpty()) {
+                        auto name="testPcm"+QByteArray::number(pcms.first().toMap()["index"].toInt());
+                        auto output=visible(name.constData());
+                        CHECK(output && QMetaObject::invokeMethod(output,"click"));
+                        CHECK(dialog->property("outputChannels").toInt()==2);
+                    }
+                    snapshot("beeps-043-");
+                    CHECK(QMetaObject::invokeMethod(repeat,"click") && dialog->property("plays").toInt()==1);
+                }
+                if (id==50) snapshot("review");
                 CHECK(QMetaObject::invokeMethod(dialog,"close"));
                 CHECK(!analysis->property("testing").toBool());
             }

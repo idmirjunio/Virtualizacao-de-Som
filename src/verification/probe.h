@@ -1,5 +1,7 @@
 #pragma once
 #include "analysis/retask.h"
+#include <atomic>
+#include <memory>
 
 namespace Kvirt {
 // Resource budget for a single simultaneous probe, independent of the card's capabilities.
@@ -12,7 +14,27 @@ struct PcmBlock {
     void put(int index,qint16 value);
     double get(int index) const;
 };
-int durationMs(int id,int outputs);
+struct Beeps {
+    int levelDb=-40, plays=1, pauseSeconds=2;
+    bool operator==(const Beeps &) const = default;
+};
+bool hasBeeps(int id);
+int durationMs(int id,int outputs,Beeps beeps={});
+QString beepProblem(int id,int outputs,Beeps beeps);
+
+// Playback uses the submitted PCM frame index, including across short writes.
+class BeepSequence {
+public:
+    BeepSequence(int id,int rate,int outputs, Beeps options);
+    void setLevel(qint64 frame,int levelDb);
+    qint16 sample(qint64 frame,int position) const;
+private:
+    double amplitude(qint64 frame) const;
+    int rate, plays, period, level;
+    bool isolated;
+    qint64 changeFrame=0;
+    double from, target;
+};
 struct Request;
 QString probeLimit(const Hardware &,const Request &);
 struct Progress {
@@ -46,6 +68,8 @@ struct Request {
     bool capture = false;
     QMap<int,QString> formats;
     bool batch = false;
+    Beeps beeps;
+    std::shared_ptr<std::atomic<int>> liveLevel;
 };
 Sample probe(const Hardware &, const Request &, std::atomic_bool &stop);
 bool routeObserved(const Topology &,const QList<Progress> &,const Wiring &);

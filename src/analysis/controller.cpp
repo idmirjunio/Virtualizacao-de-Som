@@ -8,6 +8,23 @@
 #include <utility>
 
 namespace Kvirt {
+void PlugCheck::observe(const QStringList &before,const QStringList &after)
+{
+    const auto previous = jackStates(before);
+    const auto current = jackStates(after);
+    QSet<QString> readable;
+    for (const auto &[name, connected] : current.asKeyValueRange()) {
+        if (!connected.has_value()) continue;
+        readable.insert(name);
+        const auto last = previous.value(name);
+        if (!last.has_value() || last == connected) continue;
+        if (*connected) inserted.insert(name);
+        else if (inserted.remove(name)) detected.insert(name);
+    }
+    inserted.intersect(readable);
+    detected.intersect(readable);
+}
+
 AnalysisController::AnalysisController(AlsaInventory source, Runner runner)
     : inventory(std::move(source)), run(std::move(runner))
 {
@@ -25,17 +42,10 @@ AnalysisController::AnalysisController(AlsaInventory source, Runner runner)
                 lastBatch.clear();
                 response.clear();
             }
-            if (before.token!=current().token) {
-                inserted.clear();
-                detected.clear();
-            } else {
-                for (auto line : current().controls.filter("Jack")) {
-                    const auto sensor = line.section(" = ",0,0);
-                    if (line.endsWith(" = 1") && before.controls.contains(sensor+" = 0")) inserted << sensor;
-                    if (line.endsWith(" = 0") && before.controls.contains(sensor+" = 1") && inserted.remove(sensor))
-                        detected << sensor;
-                }
-            }
+            if (!before.sameDevice(current()) || before.session.sessionId!=current().session.sessionId ||
+                before.session.key!=current().session.key) {
+                plugs={};
+            } else plugs.observe(before.controls,current().controls);
             if (wanted!=current().token) notice.clear();
             if (index()<0 && !wanted.isEmpty()) disconnected=true;
             if (!disconnected) wanted = current().token;
@@ -87,7 +97,9 @@ QString AnalysisController::progress() const
             batch.plan.stages.size(),stepName(testId),abortTest || !seconds ? i18n("Encerrando") :
             i18n("Cerca de %1 s restantes",qMax(1,seconds)));
     }
-    return i18n("%1 · %2 · até %3 s · %4",current().name,catalog()[testId-1].name,qMax(remaining,0),
+    const auto *check = findCheck(testId);
+    if (!check) return {};
+    return i18n("%1 · %2 · até %3 s · %4",current().name,check->name,qMax(remaining,0),
         abortTest?i18n("Encerrando"):i18n("Mantenha o volume baixo e aguarde."));
 }
 void AnalysisController::activate(bool visible)
@@ -158,12 +170,12 @@ void AnalysisController::display()
     auto h = current();
     EvidenceStore store(h);
     history=store.history;
-    report = evaluate(h,history,store.profiles);
+    report = evaluate(h,history,store.profiles,plugs.detected);
     const auto previous = planner.view();
     planner.update(h,report,store.history);
     if (previous!=planner.view()) Q_EMIT retaskChanged();
     if (!store.error.isEmpty()) notice = store.error;
-    auto map = report.rows[61].toMap();
+    const auto map = report.row(62);
     if (!h.session.current.isEmpty() && map["state"]==Done && store.profiles.value(h.session.current)!=map["answer"]) {
         store.profiles[h.session.current] = map["answer"];
         if (!store.save()) notice = i18n("Não foi possível salvar o mapa do perfil.");
@@ -172,6 +184,7 @@ void AnalysisController::display()
 void AnalysisController::invalidate()
 {
     ++generation;
+    plugs={};
     response.clear();
     history.clear();
     lastBatch.clear();
@@ -230,11 +243,12 @@ QVariantMap AnalysisController::reviewProfile(int id) const
 }
 QVariantMap AnalysisController::review(int id) const
 {
-    if (index()<0 || id<1 || id>108 || catalog()[id-1].mode==Mode::Automatic) return {};
+    const auto *check = findCheck(id);
+    if (index()<0 || !check || check->mode==Mode::Automatic) return {};
     const auto h = current();
     const bool recover = id==99 && pending();
     QVariantList pcms;
-    QStringList nodes;
+    QStringList nodes, pins;
     const bool duplex = id==50 || id==87 || id==89;
     const bool pcm = !manualOnly(id) && (!needsHelper(id) || id==28 || id==29 || id==46);
     for (int i=0;i<h.pcms.size();++i) {
@@ -242,8 +256,11 @@ QVariantMap AnalysisController::review(int id) const
         if (!duplex && !optionalCapture(id) && needsCapture(id)!=p.capture) continue;
         pcms << QVariantMap{{"index",i},{"name",p.label()},{"capture",p.capture}};
     }
-    for (const auto &w : h.topology.nodes)
-        if (!w.digital && (w.external || ((id==44 || id==45) && w.type=="Audio Output"))) nodes << w.id;
+    for (const auto &w : h.topology.nodes) {
+        if (w.digital) continue;
+        if (w.external || ((id==44 || id==45) && w.type=="Audio Output")) nodes << w.id;
+        if (id==15 && w.external && w.pinNode()) pins << jackDescription(w);
+    }
     const bool routing = QList<int>{41,47,48,79,80,83,84,86}.contains(id);
     QString reason = h.block;
     if (pending() && !recover) reason = i18n("Restauração pendente.");
@@ -251,28 +268,44 @@ QVariantMap AnalysisController::review(int id) const
     else if (!manualOnly(id) && h.busy) reason = i18n("Em uso · %1",h.usage.join(", "));
     else if (pcm && pcms.isEmpty()) reason = i18n("Nenhum PCM desta direção.");
     if (QList<int>{95,98,99}.contains(id) && !recover) reason = i18n("Etapa automática de um lote com mudança temporária.");
-    const auto &check = catalog()[id-1];
     QStringList impact;
     if (needsHelper(id)) impact << (recover?i18n("Conferir o registro e restaurar os valores pendentes."):
         i18n("Inclui 095, 096, 098 e 099. Polkit · até 12 s. Retire fontes externas. Os pinos selecionados serão alterados e restaurados."));
     if (id==87 || id==89)
         impact << i18n("Conecte saídas de linha a entradas de linha correspondentes 1:1, sem monitoramento. Use volume baixo e larguras iguais. Duas séries de pulsos a −40 dBFS.");
-    else if (pcm) impact << (check.mode==Mode::Guided?
-        i18n("Formato negociado por PCM. Use volume baixo. Os bipes, quando presentes, têm pico próximo de −40 dBFS."):
-        i18n("Até 6 s · fluxo de silêncio ou negociação sem reprodução."));
+    else if (hasBeeps(id))
+        impact << i18n("Comece com o volume baixo. O ajuste vale só para os bipes deste teste e mantém o volume do sistema.");
+    else if (pcm && check->mode==Mode::Guided)
+        impact << i18n("A captura usa o sinal que chega à entrada. Este teste não emite bipes.");
+    else if (pcm) impact << i18n("Até 6 s · fluxo de silêncio ou negociação sem reprodução.");
     if (QList<int>{53,56,57,58}.contains(id)) impact << i18n("Lote 053, 056, 057 e 058 · larguras do PCM, 44,1 a 96 kHz, 16 a 32 bits.");
-    if (id==20) impact << i18n("Insira o plugue, aguarde uma atualização, retire-o e aguarde outra. Sem sensor, registre a conferência manual.");
     if (id==30 || id==96 || id==28) impact << i18n("Direção temporária de saída nos pinos escolhidos.");
     if (id==29) impact << i18n("Entrada sem polarização.");
     if (routing && !nodes.isEmpty()) impact << i18n("Marque os conectores de referência na ordem dos canais dos PCMs. Confira cada contato.");
     if (id==42 || id==49 || id==81 || id==85) impact << i18n("Use sinais simultâneos contínuos de 400, 500, 600 Hz e assim por diante, um por entrada. Registre as frequências na ordem das entradas.");
     if (id==46) impact << i18n("Escolha dois jacks com a mesma origem para mutes complementares.");
-    return {{"token",ticket(id)},{"probeBudget",probeBudget},{"id",id},{"name",check.name},{"criterion",check.criterion},
+    return {{"token",ticket(id)},{"probeBudget",probeBudget},{"id",id},{"name",check->name},{"criterion",check->criterion},
+        {"beeps",hasBeeps(id)},
         {"reason",reason},{"manual",manualOnly(id)},{"pcm",pcm},{"pcms",pcms},{"capture",needsCapture(id)},
         {"impact",impact.join("\n")},{"optionalCapture",optionalCapture(id)},{"nodes",(needsHelper(id) && !recover) || routing?nodes:QStringList{}},
-        {"guide",check.mode==Mode::Guided},{"pins",manualOnly(id)?report.rows[15].toMap()["answer"].toString():QString()}};
+        {"guide",check->mode==Mode::Guided},{"pins",pins.join("\n")}};
 }
-void AnalysisController::start(int id,QString token,QVariantList selected,QStringList nodes,QVariantMap widths,int rate,bool consent)
+void AnalysisController::setBeepLevel(int level)
+{
+    if (!liveLevel || abortTest || level < -60 || level > -20 || level==beepLevel()) return;
+    liveLevel->store(level);
+    Q_EMIT beepLevelChanged();
+}
+QVariantMap AnalysisController::beepPreview(int id,int outputs,int levelDb,int plays,int pauseSeconds) const
+{
+    if (!hasBeeps(id) || outputs<1 || outputs>probeBudget) return {};
+    const Beeps beeps{levelDb,plays,pauseSeconds};
+    const auto reason=beepProblem(id,outputs,beeps);
+    if (!reason.isEmpty()) return {{"reason",reason}};
+    return {{"seconds",(durationMs(id,outputs,beeps)+999)/1000}};
+}
+void AnalysisController::start(int id,QString token,QVariantList selected,QStringList nodes,QVariantMap widths,int rate,bool consent,
+                               int levelDb,int plays,int pauseSeconds)
 {
     const bool scoped=token==ticket(id,true);
     const auto info = scoped?reviewProfile(id):review(id);
@@ -283,14 +316,15 @@ void AnalysisController::start(int id,QString token,QVariantList selected,QStrin
         return;
     }
     if (readingNow) {
-        startAfterRead=[this,id,token,selected,nodes,widths,rate,consent]{
-            start(id,token,selected,nodes,widths,rate,consent);
+        startAfterRead=[this,id,token,selected,nodes,widths,rate,consent,levelDb,plays,pauseSeconds]{
+            start(id,token,selected,nodes,widths,rate,consent,levelDb,plays,pauseSeconds);
         };
         Q_EMIT changed();
         return;
     }
     Request req;
     req.id = id;
+    req.beeps={levelDb,plays,pauseSeconds};
     for (auto it=widths.cbegin(); it!=widths.cend(); ++it) req.widths[it.key().toInt()] = it.value().toInt();
     req.rate = rate;
     req.capture = consent && (needsCapture(id) || optionalCapture(id) || id==30);
@@ -319,7 +353,11 @@ void AnalysisController::start(int id,QString token,QVariantList selected,QStrin
     testId = id;
     abortTest = false;
     notice.clear();
-    remaining = needsHelper(id)?58:qMax(12,6+durationMs(id,outputs)/1000);
+    remaining = needsHelper(id)?58:qMax(12,6+durationMs(id,outputs,req.beeps)/1000);
+    if (hasBeeps(id)) {
+        liveLevel=req.liveLevel=std::make_shared<std::atomic<int>>(levelDb);
+        Q_EMIT beepLevelChanged();
+    }
     clock.start(1000);
     lastBatch.clear();
     launch(req);
@@ -349,14 +387,19 @@ void AnalysisController::finished()
     auto results = tester.result();
     if (running) { finishStep(results); return; }
     const int id = testId;
+    const auto *check = findCheck(id);
     testId = 0;
+    if (liveLevel) {
+        liveLevel.reset();
+        Q_EMIT beepLevelChanged();
+    }
     clock.stop();
     bool askNow = false;
     for (auto &value : results) {
         auto m = value.toMap();
         if (m["id"]!=id) continue;
         notice = m["answer"].toString().left(320);
-        if (catalog()[id-1].mode==Mode::Guided && m["state"]==Partial && !abortTest &&
+        if (check && check->mode==Mode::Guided && m["state"]==Partial && !abortTest &&
             (m.contains("expected") || needsCapture(id))) {
             response = m;
             askNow = true;
@@ -372,31 +415,22 @@ void AnalysisController::finished()
 }
 void AnalysisController::answer(int id,QString token,QString text,bool skip,QString contacts)
 {
-    if (testing() || id<1 || id>108 || index()<0) return;
+    const auto *check = findCheck(id);
+    if (testing() || index()<0 || !check || check->mode==Mode::Automatic) return;
     if (token!=ticket(id) && !(skip && token==ticket(id,true))) {
         notice = i18n("A placa ou a configuração mudou. Resposta descartada.");
         Q_EMIT changed();
         return;
     }
-    if (catalog()[id-1].mode==Mode::Automatic || (!skip && text.trimmed().isEmpty())) return;
+    if (!skip && text.trimmed().isEmpty()) return;
     auto m = response;
     if (skip || manualOnly(id)) {
-        m = observation(current(),id,skip?Skipped:Partial,Unknown,i18n("Relato manual"),
-            skip?i18n("Pulado pela pessoa."):text.left(1000),QUuid::createUuid().toString());
+        const int count = text.toInt();
+        if (!skip && (count<1 || count>256)) return;
+        m = observation(current(),id,skip?Skipped:Done,skip?Unknown:Physical,i18n("Relato manual"),
+            skip?i18n("Pulado pela pessoa."):QString::number(count),QUuid::createUuid().toString());
         m["manual"] = !skip;
-        if (!skip && id==20 && !detected.isEmpty()) {
-            m["measurement"] = i18n("Inserção e remoção no mesmo sensor · %1",QStringList(detected.values()).join(", "));
-            m["answer"] = m["measurement"].toString()+"\n"+text.left(1000);
-            m["proof"] = Observed;
-            m["state"] = Done;
-            m["source"] = "ALSA";
-            detected.clear();
-        }
-        if (!skip && id==15) {
-            bool ok;
-            int count = text.toInt(&ok);
-            if (ok && count>0 && count<=256) { m["count"]=count; m["proof"]=Physical; m["state"]=Done; }
-        }
+        if (!skip) m["count"]=count;
         notice = skip?i18n("Etapa pulada."):i18n("Observação registrada.");
     } else {
         if (m.value("id")!=id) return;
@@ -442,8 +476,7 @@ void AnalysisController::exportFile(QUrl file,bool json)
 void AnalysisController::clear()
 {
     if (testing() || index()<0) return;
-    inserted.clear();
-    detected.clear();
+    plugs={};
     EvidenceStore store(current());
     if (!store.clear()) {
         notice=i18n("Não foi possível apagar.");

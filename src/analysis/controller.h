@@ -13,6 +13,11 @@ struct Scan {
     int index = -1;
 };
 
+struct PlugCheck {
+    QSet<QString> inserted, detected;
+    void observe(const QStringList &before,const QStringList &after);
+};
+
 class AnalysisController final : public QObject {
     Q_OBJECT
     Q_PROPERTY(QVariantMap retask READ retask NOTIFY retaskChanged)
@@ -29,7 +34,8 @@ class AnalysisController final : public QObject {
     Q_PROPERTY(bool reading READ reading NOTIFY changed)
     Q_PROPERTY(bool refreshing READ refreshing NOTIFY changed)
     Q_PROPERTY(bool testing READ testing NOTIFY changed)
-    Q_PROPERTY(QString sensors READ sensors NOTIFY changed)
+    Q_PROPERTY(bool beeping READ beeping NOTIFY changed)
+    Q_PROPERTY(int beepLevel READ beepLevel WRITE setBeepLevel NOTIFY beepLevelChanged)
     Q_PROPERTY(QString progress READ progress NOTIFY changed)
     Q_PROPERTY(QVariantMap batch READ batch NOTIFY changed)
     Q_PROPERTY(QVariantMap batchResult READ batchResult NOTIFY changed)
@@ -51,7 +57,10 @@ public:
     bool reading() const { return readingNow; }
     bool refreshing() const { return foregroundRead; }
     bool testing() const { return startAfterRead || testId>0 || running.has_value(); }
-    QString sensors() const { return current().controls.filter("Jack").join('\n'); }
+    bool beeping() const { return bool(liveLevel); }
+    int beepLevel() const { return liveLevel ? liveLevel->load() : Beeps{}.levelDb; }
+    void setBeepLevel(int level);
+    Q_INVOKABLE QVariantMap beepPreview(int id,int outputs,int levelDb,int plays,int pauseSeconds) const;
     QString progress() const;
     QVariantMap batch() const { return previewBatch(false,false,{}); }
     QVariantMap batchResult() const { return lastBatch; }
@@ -69,13 +78,15 @@ public:
     Q_INVOKABLE void refresh();
     Q_INVOKABLE void select(int index);
     Q_INVOKABLE QVariantMap review(int id) const;
-    Q_INVOKABLE void start(int id,QString token,QVariantList selected,QStringList nodes,QVariantMap widths,int rate,bool consent);
+    Q_INVOKABLE void start(int id,QString token,QVariantList selected,QStringList nodes,QVariantMap widths,int rate,bool consent,
+                           int levelDb=-40,int plays=1,int pauseSeconds=2);
     Q_INVOKABLE void answer(int id,QString token,QString text,bool skip,QString contacts = {});
     Q_INVOKABLE void stop();
     Q_INVOKABLE void exportFile(QUrl file,bool json);
     Q_INVOKABLE void clear();
 Q_SIGNALS:
     void changed();
+    void beepLevelChanged();
     void retaskChanged();
     void refreshGraph();
     void ask(int id,QString token);
@@ -108,7 +119,8 @@ private:
     quint64 generation=0, planGeneration=0;
     QString wanted, notice;
     bool disconnected=false;
-    QSet<QString> inserted, detected;
+    PlugCheck plugs;
+    std::shared_ptr<std::atomic<int>> liveLevel;
     QFutureWatcher<Scan> reader;
     std::function<void()> startAfterRead;
     QFutureWatcher<QVariantList> tester;

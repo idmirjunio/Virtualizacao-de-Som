@@ -24,18 +24,28 @@ ColumnLayout {
     readonly property bool compact: width < 590
     readonly property bool ready: backend.index >= 0 && !backend.testing
     readonly property var results: backend.checks
+    // Retired checks leave gaps in the IDs used by history and Retask.
+    readonly property var byId: {
+        const rows = {}
+        for (const row of results) rows[row.id] = row
+        return rows
+    }
     // The catalogue exposes numeric State values along with the localized labels.
     readonly property int completed: 2
     readonly property var manual: results.filter(r => r.manualAvailable)
     readonly property int manualCount: manual.filter(r => r.state !== completed).length
     readonly property var batch: backend.batch
     readonly property var lastBatch: backend.batchResult
+    readonly property string searchTerm: search.text.trim().toLowerCase()
+    // A three-digit catalog number can also occur inside a hexadecimal pin address.
+    readonly property bool searchById: /^\d{3}$/.test(searchTerm) && Number(searchTerm) > 0
+            && Number(searchTerm) <= (results[results.length - 1]?.id || 0)
     readonly property var matching: results.filter(function(row) {
-        const term = search.text.trim().toLowerCase()
         return (!mode.currentIndex || row.mode === mode.currentText)
             && (!group.currentIndex || row.group === group.currentIndex)
             && (!state.currentIndex || row.status === state.currentText)
-            && (!term || [row.title, row.answer, row.criterion].join(" ").toLowerCase().includes(term))
+            && (!searchTerm || (searchById ? row.id === Number(searchTerm) :
+                [row.title, row.answer, row.criterion].join(" ").toLowerCase().includes(searchTerm)))
     })
     function navigate(destination) {
         section = destination
@@ -165,7 +175,7 @@ ColumnLayout {
         model: view.scoped ? view.plan.pending || [] : []
         delegate: ColumnLayout {
             required property int modelData
-            readonly property var entry: view.results[modelData - 1] || ({})
+            readonly property var entry: view.byId[modelData] || ({})
             readonly property bool passive: entry.mode === view.backend.modes[0]
             width: ListView.view.width - Kirigami.Units.largeSpacing
             RowLayout {
@@ -358,7 +368,7 @@ ColumnLayout {
             delegate: ColumnLayout {
                 id: task
                 required property int modelData
-                readonly property var entry: view.results[modelData - 1] || ({})
+                readonly property var entry: view.byId[modelData] || ({})
                 width: ListView.view.width - Kirigami.Units.largeSpacing
                 RowLayout {
                     Layout.fillWidth: true
@@ -405,7 +415,10 @@ ColumnLayout {
                     Layout.fillWidth: true
                     placeholderText: i18n("Buscar análise, pino, PCM ou canal")
                 }
-                C.Label { text: view.matching.length + " / " + view.results.length }
+                C.Label {
+                    objectName: "analysisMatchCount"
+                    text: view.matching.length + " / " + view.results.length
+                }
             }
             GridLayout {
                 columns: view.compact ? 1 : 3
@@ -472,7 +485,7 @@ ColumnLayout {
                 }
                 Paragraph {
                     opacity: 0.8
-                    text: view.results.length ? view.results[13].answer.split("\n")[0] : ""
+                    text: (view.byId[14]?.answer || "").split("\n")[0]
                 }
                 Kirigami.Separator { Layout.fillWidth: true }
             }
@@ -507,18 +520,19 @@ ColumnLayout {
                         delegate: ColumnLayout {
                             id: line
                             required property int modelData
-                            readonly property var row: view.results[modelData - 1] || ({})
+                            readonly property var row: view.byId[modelData] || ({})
                             Layout.fillWidth: true
                             Layout.leftMargin: Kirigami.Units.largeSpacing
                             C.ItemDelegate {
                                 id: detail
+                                objectName: "checkDetail" + line.modelData
                                 Layout.fillWidth: true
                                 checkable: true
                                 contentItem: C.Label {
                                     textFormat: Text.PlainText
                                     wrapMode: Text.Wrap
-                                    text: (line.row.title || "") + "  ·  " + (line.row.status || "") + "\n" +
-                                          (line.row.answer || "").split("\n")[0].slice(0, 115)
+                                    text: (line.row.title || "") + "  ·  " + (line.row.status || "") +
+                                          (detail.checked ? "" : "\n" + (line.row.answer || "").split("\n")[0].slice(0, 115))
                                 }
                                 Accessible.name: contentItem.text
                             }
@@ -529,6 +543,7 @@ ColumnLayout {
                             Paragraph { visible: detail.checked; text: line.row.answer || "" }
                             Paragraph { visible: detail.checked; text: line.row.criterion || ""; opacity: 0.8 }
                             C.Button {
+                                objectName: "reviewCheck" + line.modelData
                                 visible: detail.checked && (!!line.row.interactive || !!line.row.batchable)
                                 enabled: view.ready
                                 text: i18n("Revisar etapa…")

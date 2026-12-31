@@ -42,7 +42,7 @@ bool validatePins(const Hardware &h,const QStringList &spec,bool consent)
 }
 bool needsCapture(int id) { return QList<int>{29,42,49,50,81,85,87,89}.contains(id); }
 bool optionalCapture(int id) { return QList<int>{12,53,55,56,57,58,59,88}.contains(id); }
-bool manualOnly(int id) { return QList<int>{15,17,18,20,90,91}.contains(id); }
+bool manualOnly(int id) { return id==15; }
 bool needsHelper(int id) { return QList<int>{28,29,30,44,45,46,95,96,98,99}.contains(id); }
 bool helperAvailable()
 {
@@ -71,10 +71,11 @@ QVariantList runSession(Hardware h, Request req, std::atomic_bool &stop, QList<P
         record(req.id,stop?Cancelled:Blocked,reason);
         return result;
     };
-    if (req.id<1 || req.id>108 || catalog()[req.id-1].mode==Mode::Automatic || manualOnly(req.id))
+    const auto *check = findCheck(req.id);
+    if (!check || check->mode==Mode::Automatic || manualOnly(req.id))
         return {};
     if (stop) return refuse(i18n("Cancelado"));
-    if (req.batch && (catalog()[req.id-1].mode!=Mode::Authorized || needsHelper(req.id)))
+    if (req.batch && (check->mode!=Mode::Authorized || needsHelper(req.id)))
         return refuse(i18n("Esta etapa exige uma revisão individual."));
     if (!h.block.isEmpty() || h.ambiguous || !environmentError().isEmpty() || (needsCapture(req.id) && !req.capture))
         return refuse(i18n("Identidade ou autorização insuficiente."));

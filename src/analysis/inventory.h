@@ -1,10 +1,12 @@
 #pragma once
 #include "graph.h"
 #include "topology.h"
+#include <optional>
 
 namespace Kvirt {
 QString digest(const QString &value);
 QString readText(const QString &path);
+QMap<QString,std::optional<bool>> jackStates(const QStringList &controls);
 struct Pcm {
     int device, sub;
     bool capture;

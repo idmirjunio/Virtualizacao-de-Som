@@ -48,6 +48,12 @@ KCM.AbstractKCM {
                 onClicked: kcm.analysis.stop()
             }
         }
+        BeepVolume {
+            sliderName: "activeBeepVolume"
+            visible: kcm.analysis.beeping
+            value: kcm.analysis.beepLevel
+            onAdjusted: level => kcm.analysis.beepLevel = level
+        }
         QQC2.ProgressBar {
             Layout.fillWidth: true
             visible: kcm.analysis.batchProgress >= 0

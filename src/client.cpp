@@ -241,6 +241,11 @@ public:
         if (!delta.remove.isEmpty() && !sync()) return false;
         auto after = snapshot();
         if (!after.error.isEmpty()) return false;
+        // A core sync can complete before asynchronous activations have even
+        // submitted the new nodes. Keep the session alive until each is bound.
+        struct Activation { int pending=0; bool ok=true; };
+        using Ref = std::shared_ptr<Activation>;
+        auto activation=std::make_shared<Activation>();
         for (const auto &d : delta.create) {
             for (const auto &n : after.nodes)
                 if (n.name == d.nodeName()) return false;
@@ -252,9 +257,15 @@ public:
             auto *node = wp_node_new_from_factory(core,"adapter",props);
             if (!node) return false;
             created.append(node);
-            wp_object_activate(reinterpret_cast<WpObject *>(node),WP_PROXY_FEATURE_BOUND,nullptr,nullptr,nullptr);
+            ++activation->pending;
+            wp_object_activate(reinterpret_cast<WpObject *>(node),WP_PROXY_FEATURE_BOUND,nullptr,
+                [](GObject *o,GAsyncResult *r,gpointer data){
+                    std::unique_ptr<Ref> ref(static_cast<Ref *>(data));
+                    if (!wp_object_activate_finish(reinterpret_cast<WpObject *>(o),r,nullptr)) (*ref)->ok=false;
+                    --(*ref)->pending;
+                },new Ref(activation));
         }
-        return sync();
+        return until([&]{return !activation->pending;}) && activation->ok && sync();
     }
 };
 }

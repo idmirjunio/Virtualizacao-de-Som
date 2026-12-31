@@ -7,6 +7,7 @@
 #include <QStandardPaths>
 #include <QRegularExpression>
 #include <QLockFile>
+#include <algorithm>
 
 namespace Kvirt {
 QStringList states()
@@ -58,7 +59,7 @@ bool EvidenceStore::clear()
 }
 static QString dependency(const Hardware &h, int id)
 {
-    if (id==15 || id==17 || id==18 || id==91) return h.key;
+    if (id==15) return h.key;
     return h.config;
 }
 QVariantMap observation(const Hardware &h, int id, State state, Proof proof, QString source, QString text, QString session)
@@ -66,6 +67,16 @@ QVariantMap observation(const Hardware &h, int id, State state, Proof proof, QSt
     return {{"id",id},{"state",int(state)},{"proof",int(proof)},{"source",source},{"answer",text},
             {"session",session},{"date",timestamp()},{"config",dependency(h,id)},{"profile",h.session.current},
             {"version",1},{"codecs",h.topology.codecs}};
+}
+QVariantMap Report::row(int id) const
+{
+    // Rows follow the catalog's ID order, including gaps left by retired checks.
+    auto it = std::lower_bound(rows.cbegin(), rows.cend(), id, [](const QVariant &item, int key) {
+        return item.toMap().value("id").toInt() < key;
+    });
+    if (it == rows.cend()) return {};
+    const auto result = it->toMap();
+    return result.value("id").toInt() == id ? result : QVariantMap{};
 }
 QByteArray Report::serialize(const Hardware &h, bool json) const
 {
@@ -84,6 +95,9 @@ QByteArray Report::serialize(const Hardware &h, bool json) const
     }
     for (auto row : rows) {
         auto m = row.toMap();
+        const int id = m.value("id").toInt();
+        const auto *check = findCheck(id);
+        if (!check) continue;
         // Free text can contain names, serial numbers and private paths.
         if (m.value("manual").toBool())
             m["answer"] = m.value("measurement").toString()+" "+i18n("Resposta pessoal omitida");
@@ -91,8 +105,7 @@ QByteArray Report::serialize(const Hardware &h, bool json) const
                          "pcmSelection","batchKey","manualAvailable","batchable","interactive"}) m.remove(key);
         for (auto key : {"answer","profile","source","condition"}) m[key] = redact(m.value(key).toString());
         clean << m;
-        const int id = m["id"].toInt();
-        if (id<95 && (catalog()[id-1].mode==Mode::Automatic || m["state"].toInt()==Waiting)) continue;
+        if (id<95 && (check->mode==Mode::Automatic || m["state"].toInt()==Waiting)) continue;
         summary += "\n"+m["title"].toString()+" · "+m["status"].toString()+" · "+m["evidence"].toString()+"\n"
             +m["answer"].toString()+"\n"+m["source"].toString()+" · "+m["date"].toString()+"\n";
     }

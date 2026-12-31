@@ -3,7 +3,6 @@
 #include <QFile>
 #include "verification/restore.h"
 #include <KLocalizedString>
-#include <QRegularExpression>
 
 namespace Kvirt {
 QString validityName(Validity state)
@@ -43,18 +42,6 @@ QString pcmFor(const Hardware &hw,const Route &route)
     for (auto &p : hw.pcms)
         if (p.advancing && p.capture==route.capture && QString::number(p.device)==*possible.begin()) return *possible.begin();
     return {};
-}
-QString location(const Widget &w)
-{
-    auto name = w.pin.section("] ",1);
-    name.replace(" at Ext Rear",i18n(" · traseira")).replace(" at Ext Front",i18n(" · frontal"));
-    name.replace("Line Out",i18n("Saída de linha")).replace("Line In",i18n("Entrada de linha"))
-        .replace("HP Out",i18n("Fone")).replace("Mic",i18n("Microfone"));
-    static const QMap<QString,QString> colors{{"Blue",i18n("Azul")},{"Pink",i18n("Rosa")},{"Green",i18n("Verde")},
-        {"Black",i18n("Preto")},{"Orange",i18n("Laranja")},{"Red",i18n("Vermelho")},{"Grey",i18n("Cinza")}};
-    const auto raw = w.color.section("Color = ",1);
-    const auto color = colors.value(raw,raw);
-    return QStringList{w.id,name,color}.filter(QRegularExpression(".+")).join(" · ");
 }
 }
 
@@ -297,7 +284,8 @@ QVariantMap Retask::defaults(int id) const
 }
 bool Retask::accepts(int id,const QList<int> &selected,const QMap<int,int> &widths,const QStringList &nodes) const
 {
-    if (scope(id).isEmpty()) return false;
+    const auto *check = findCheck(id);
+    if (!check || check->mode==Mode::Automatic || scope(id).isEmpty()) return false;
     if (id==99) return selected.isEmpty() && nodes.isEmpty();
     if (id==30) return !nodes.isEmpty() && nodes==pins(id);
     if (needsHelper(id) || manualOnly(id)) return false;
@@ -368,10 +356,11 @@ void Retask::render()
     QVariantMap statuses;
     bool missingTest=false;
     auto require = [&](int id,bool physicalProof=false) {
-        const auto row = report.rows.value(id-1).toMap();
+        const auto *check = findCheck(id);
+        if (!check) return Validity::Unknown;
         Validity v=Validity::Pending;
-        const auto &check=catalog()[id-1];
-        if (check.mode==Mode::Automatic) {
+        if (check->mode==Mode::Automatic) {
+            const auto row = report.row(id);
             if (row.isEmpty() || row.value("proof").toInt()==Unknown) v=Validity::Unknown;
             else if (row["state"].toInt()==Done && row["proof"].toInt()>=Declared) v=Validity::Verified;
         } else {
@@ -397,7 +386,7 @@ void Retask::render()
         statuses[QString::number(id)]=validityName(v);
         if (v!=Validity::Verified) {
             pending << id;
-            if (check.mode!=Mode::Automatic) missingTest=true;
+            if (check->mode!=Mode::Automatic) missingTest=true;
         }
         return v;
     };
@@ -436,7 +425,8 @@ void Retask::render()
         if (unresolved[d]) return Validity::Unknown;
         for (auto entry : pending) {
             int id=entry.toInt();
-            if (catalog()[id-1].mode!=Mode::Automatic && direction(id)==d) return stateOf(id);
+            const auto *check = findCheck(id);
+            if (check && check->mode!=Mode::Automatic && direction(id)==d) return stateOf(id);
         }
         return Validity::Verified;
     };
@@ -456,7 +446,7 @@ void Retask::render()
         const auto &r=c.route;
         c.validity=r.jack.isEmpty()?Validity::Unknown:r.capture?input:output;
         const auto &w=hw.topology.nodes.value(r.jack);
-        const QString name=r.jack.isEmpty()?i18n("Conector a identificar"):location(w);
+        const QString name=r.jack.isEmpty()?i18n("Conector a identificar"):jackDescription(w);
         auto description = r.path.join(" → ");
         if (!c.pcm.isEmpty()) description = r.capture?description+" → PCM "+c.pcm:"PCM "+c.pcm+" → "+description;
         cables << QVariantMap{{"jack",r.jack},{"name",name},{"input",r.capture},{"origin",c.origin},

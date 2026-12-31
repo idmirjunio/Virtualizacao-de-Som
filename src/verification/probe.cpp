@@ -7,6 +7,8 @@
 #include <QThread>
 #include <cmath>
 #include <memory>
+#include <numbers>
+#include <optional>
 #include <vector>
 
 namespace Kvirt {
@@ -32,12 +34,94 @@ double PcmBlock::get(int index) const
     for (int b=0;b<stride;++b) encoded|=quint32(quint8(start[b]))<<(8*b);
     return qint16(encoded>>shift)/32768.0;
 }
-int durationMs(int id,int outputs)
+namespace {
+constexpr int leadMs=200, tailMs=500, pulseMs=110, isolatedMs=300, countedMs=180;
+bool isolatedBeeps(int id)
 {
+    return id==21 || id==43 || id==79 || id==80 || id==82;
+}
+int sequenceMs(int id,int outputs)
+{
+    return (outputs-1)*(isolatedBeeps(id)?isolatedMs:countedMs)+pulseMs;
+}
+double peakFor(int db)
+{
+    return 32768.0*std::pow(10.0,db/20.0);
+}
+}
+
+bool hasBeeps(int id)
+{
+    const auto *check = findCheck(id);
+    return check && check->mode==Mode::Guided && !needsCapture(id) && !manualOnly(id);
+}
+
+int durationMs(int id,int outputs,Beeps beeps)
+{
+    if (outputs<0 || outputs>probeBudget || beeps.plays<1 || beeps.plays>10 ||
+        beeps.pauseSeconds<1 || beeps.pauseSeconds>5) return 0;
     if (id==87 || id==89) return 100+qMax(2500,500+outputs*250)*2;
     if (id==88) return 6000;
-    if (id<1 || id>108 || catalog()[id-1].mode!=Mode::Guided) return 1600;
-    return qMax(3400,700+outputs*300);
+    const auto *check = findCheck(id);
+    if (!check || check->mode==Mode::Automatic || manualOnly(id)) return 0;
+    if (check->mode!=Mode::Guided) return 1600;
+    const int minimum=qMax(3400,leadMs+tailMs+outputs*isolatedMs);
+    if (beeps.plays==1 || !outputs || !hasBeeps(id)) return minimum;
+    return qMax(minimum,leadMs+tailMs+beeps.plays*sequenceMs(id,outputs)
+        +(beeps.plays-1)*beeps.pauseSeconds*1000);
+}
+
+QString beepProblem(int id,int outputs,Beeps beeps)
+{
+    if (!hasBeeps(id) && beeps!=Beeps{}) return i18n("Este teste não permite ajustar os bipes.");
+    if (beeps.levelDb < -60 || beeps.levelDb > -20) return i18n("Escolha um nível entre −60 e −20 dBFS.");
+    if (beeps.plays<1 || beeps.plays>10 || beeps.pauseSeconds<1 || beeps.pauseSeconds>5)
+        return i18n("Escolha de 1 a 10 execuções e uma pausa de 1 a 5 segundos.");
+    if (outputs<0 || outputs>probeBudget) return i18n("Teste indisponível · limite de canais excedido.");
+    const auto duration=durationMs(id,outputs,beeps);
+    if (needsHelper(id) && duration>9500)
+        return i18n("O auxiliar permite até 9,5 s de áudio. Reduza as repetições, a pausa ou os canais.");
+    if (beeps.plays>1 && duration>120000)
+        return i18n("A sequência excede 120 s. Reduza as repetições, a pausa ou os canais.");
+    return {};
+}
+
+BeepSequence::BeepSequence(int id,int hz,int outputs,Beeps options)
+    : rate(hz), plays(options.plays),
+      period(qint64(sequenceMs(id,outputs)+1000*options.pauseSeconds)*hz/1000),
+      level(qBound(-60,options.levelDb,-20)), isolated(isolatedBeeps(id)),
+      from(peakFor(level)), target(from) {}
+
+double BeepSequence::amplitude(qint64 frame) const
+{
+    const auto elapsed=frame-changeFrame;
+    const int ramp=rate/100;
+    return elapsed>=ramp ? target : from+(target-from)*elapsed/ramp;
+}
+
+void BeepSequence::setLevel(qint64 frame,int db)
+{
+    db=qBound(-60,db,-20);
+    if (level==db) return;
+    from=amplitude(frame);
+    changeFrame=frame;
+    level=db;
+    target=peakFor(db);
+}
+
+qint16 BeepSequence::sample(qint64 frame,int position) const
+{
+    const auto elapsed=frame-rate*leadMs/1000;
+    if (elapsed<0 || elapsed>=qint64(period)*plays) return 0;
+    // Reset the same channel pattern and oscillator phase on every pass.
+    const int local=elapsed%period;
+    const int slot=rate*(isolated?isolatedMs:countedMs)/1000;
+    if (isolated ? local/slot!=position : local/slot>position) return 0;
+    const int x=local%slot;
+    const int end=rate*pulseMs/1000;
+    if (x>=end) return 0;
+    const double envelope=qMin(1.0,double(qMin(x,end-x))/(rate/100));
+    return qint16(amplitude(frame)*envelope*std::sin(2*std::numbers::pi*(440+position*12)*x/rate));
 }
 QString probeLimit(const Hardware &h,const Request &req)
 {
@@ -51,9 +135,8 @@ QString probeLimit(const Hardware &h,const Request &req)
     }
     if ((req.id==42 || req.id==49 || req.id==85) && channels[1]>8)
         return i18n("Teste indisponível · o detector identifica oito frequências distintas por vez.");
-    if (needsHelper(req.id) && durationMs(req.id,channels[0])>9500)
-        return i18n("Teste indisponível · duração superior ao prazo do auxiliar.");
-    return {};
+    if (req.liveLevel && !hasBeeps(req.id)) return i18n("Este teste não permite ajustar os bipes.");
+    return beepProblem(req.id,channels[0],req.beeps);
 }
 
 bool simultaneous(const QList<Progress> &flows, bool duplex, int minimum)
@@ -169,9 +252,9 @@ constexpr snd_pcm_format_t pcmFormats[] {
 };
 
 // Validate the entire selection before opening even the first device.
-QString selectionProblem(const Hardware &h,const Request &req,bool negotiation)
+QString selectionProblem(const Hardware &h,const Request &req,bool negotiation,Mode mode)
 {
-    if (req.batch && (catalog()[req.id-1].mode!=Mode::Authorized || needsHelper(req.id)))
+    if (req.batch && (mode!=Mode::Authorized || needsHelper(req.id)))
         return i18n("Esta etapa exige uma revisão individual.");
     QSet<QPair<int,bool>> seen;
     bool input=false,output=false;
@@ -199,6 +282,7 @@ struct Stream {
     bool capture = false;
     qint64 frames = 0;
     PcmBlock block;
+    std::optional<BeepSequence> beeps;
     QList<SignalProbe> meters;
     QList<ReturnProbe> returns;
     ~Stream() { if (handle) { snd_pcm_drop(handle); snd_pcm_close(handle); } }
@@ -240,19 +324,24 @@ struct Stream {
         if (snd_pcm_state(handle)!=SND_PCM_STATE_RUNNING || snd_pcm_delay(handle,&delay)<0) return -1;
         return frames+(capture?delay:-delay);
     }
-    int transfer(const QList<int> &pattern, bool isolated, bool loopback)
+    int transfer(const QList<int> &pattern, int levelDb, bool loopback)
     {
         block.bytes.fill(0);
-        if (!capture && !pattern.isEmpty()) {
+        if (beeps) {
+            beeps->setLevel(frames,levelDb);
+            for (int frame=0;frame<PcmBlock::frames;++frame)
+                for (int c=0;c<channels;++c) {
+                    const auto sample=beeps->sample(frames+frame,pattern[c+base]);
+                    if (sample) block.put(frame*channels+c,sample);
+                }
+        } else if (!capture && loopback) {
+            // The two line-return stimuli retain their fixed calibration and timing.
             for (int frame=0;frame<PcmBlock::frames;++frame) {
                 const double t = double(frames+frame)/rate;
                 for (int c=0;c<channels;++c) {
                     int pos = pattern[c+base];
-                    double phase = loopback ? t-(t>=ReturnProbe::spacing(channels)?ReturnProbe::spacing(channels):0)-0.20-pos*0.25 :
-                        t-0.20-(isolated?pos*0.30:0.0);
-                    if (phase<0 || phase>=(isolated?0.16:0.18*(pos+1))) continue;
-                    const double x = fmod(phase,0.18);
-                    if (x>=0.11) continue;
+                    const double x=t-(t>=ReturnProbe::spacing(channels)?ReturnProbe::spacing(channels):0)-0.20-pos*0.25;
+                    if (x<0 || x>=0.11) continue;
                     const double ramp = qMin(1.0,qMin(x,0.11-x)/0.01);
                     block.put(frame*channels+c,qint16(320*ramp*sin(6.283185307*(440+pos*12)*t)));
                 }
@@ -284,13 +373,16 @@ Sample failure(int code)
 
 Sample probe(const Hardware &h, const Request &req, std::atomic_bool &stop)
 {
-    if (req.selected.isEmpty() || req.id<1 || req.id>108 || !QList<int>{44100,48000,96000}.contains(req.rate))
+    const auto *check = findCheck(req.id);
+    if (!check || check->mode==Mode::Automatic || manualOnly(req.id))
+        return {Blocked,i18n("Esta verificação não admite um ensaio de áudio.")};
+    if (req.selected.isEmpty() || !QList<int>{44100,48000,96000}.contains(req.rate))
         return {Blocked,i18n("Selecione os PCMs e o formato.")};
     if (auto limit=probeLimit(h,req); !limit.isEmpty()) return {Blocked,limit};
     const bool negotiation = QList<int>{53,56,57,58}.contains(req.id);
-    if (auto error=selectionProblem(h,req,negotiation); !error.isEmpty()) return {Blocked,error};
+    if (auto error=selectionProblem(h,req,negotiation,check->mode); !error.isEmpty()) return {Blocked,error};
     const bool duplex = req.id==50 || req.id==89 || req.id==87;
-    const bool guided = catalog()[req.id-1].mode==Mode::Guided;
+    const bool guided = check->mode==Mode::Guided;
     std::vector<std::unique_ptr<Stream>> streams;
     QList<PcmFormat> formats;
     QStringList details;
@@ -364,7 +456,8 @@ Sample probe(const Hardware &h, const Request &req, std::atomic_bool &stop)
     bool hasInput = std::any_of(streams.begin(),streams.end(),[](const auto &s){return s->capture;});
     if ((duplex && !outputs) || (needsCapture(req.id) && !hasInput)) return {Blocked,i18n("Selecione os dois sentidos necessários.")};
     if (guided && !needsCapture(req.id) && !outputs) return {Blocked,i18n("Confira o número de saídas.")};
-    const bool isolated = QList<int>{21,43,79,80,82,87,89}.contains(req.id);
+    const bool loopback = req.id==87 || req.id==89;
+    const bool isolated = isolatedBeeps(req.id) || loopback;
     QList<int> order;
     QStringList expected;
     if (guided) {
@@ -374,7 +467,13 @@ Sample probe(const Hardware &h, const Request &req, std::atomic_bool &stop)
     }
     QList<int> pattern(order.size());
     for (int i=0;i<order.size();++i) pattern[order[i]]=i;
-    const bool loopback = req.id==87 || req.id==89;
+    const int duration=durationMs(req.id,outputs,req.beeps);
+    if (hasBeeps(req.id)) {
+        for (auto &s : streams) if (!s->capture) s->beeps.emplace(req.id,req.rate,outputs,req.beeps);
+        details << i18n("Bipes · nível inicial %1 dBFS · %2 ms",req.beeps.levelDb,duration);
+        details << (req.beeps.plays==1 ? i18n("Uma execução.") :
+            i18n("%1 execuções com pausas de %2 s.",req.beeps.plays,req.beeps.pauseSeconds));
+    }
     if (loopback) {
         if (streams.size()!=2) return {Blocked,i18n("Escolha um PCM de reprodução e um de captura para o retorno.")};
         for (auto &s : streams) if (s->capture) {
@@ -394,14 +493,14 @@ Sample probe(const Hardware &h, const Request &req, std::atomic_bool &stop)
     }
     QElapsedTimer clock;
     clock.start();
-    const int duration=durationMs(req.id,outputs);
     bool sampled = false;
     Topology t;
     while (clock.elapsed()<duration) {
         if (stop) return {Cancelled,i18n("Fluxos encerrados.")};
         bool idle = true;
+        const int level=req.liveLevel ? req.liveLevel->load(std::memory_order_relaxed) : req.beeps.levelDb;
         for (auto &s : streams) {
-            int code = s->transfer(pattern,isolated,loopback);
+            int code = s->transfer(pattern,level,loopback);
             if (code<0) return failure(code);
             idle &= code==0;
         }

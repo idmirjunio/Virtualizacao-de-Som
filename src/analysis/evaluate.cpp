@@ -42,7 +42,19 @@ static QString arrangement(const QList<Map> &maps, QString positions)
     return positions+" — "+(results.isEmpty()?i18n("Mapa não demonstrado"):results.join(" / "));
 }
 
-Report evaluate(const Hardware &h, const QVariantList &history, const QVariantMap &profiles)
+static QString jackDirection(const QString &controls)
+{
+    const auto flags=controls.split(' ',Qt::SkipEmptyParts);
+    const bool input=flags.contains("IN"), output=flags.contains("OUT");
+    if (input && output) return i18n("entrada e saída habilitadas");
+    if (input) return i18n("agora como entrada");
+    if (output) return i18n("agora como saída");
+    if (controls.startsWith("0x00:")) return i18n("pino desativado");
+    return {};
+}
+
+Report evaluate(const Hardware &h, const QVariantList &history, const QVariantMap &profiles,
+                const QSet<QString> &detected)
 {
     Report r;
     r.date = timestamp();
@@ -74,6 +86,7 @@ Report evaluate(const Hardware &h, const QVariantList &history, const QVariantMa
     add(6,h.driver+" · Linux "+QSysInfo::kernelVersion(),"sysfs");
     add(7,i18n("Hardware %1 com interface ALSA. Monitores e nós virtuais excluídos.",h.bus),"sysfs");
     int jacks=0, converters[2]{}, widths[2]{}, ports[2]{}, usbMax[2]{};
+    bool hasLocation=false, hasProperties=false;
     QStringList pins, paths[2], shifts;
     QSet<QString> activeConverters[2], activeJacks;
     QMap<QString,QStringList> destinations;
@@ -116,7 +129,17 @@ Report evaluate(const Hardware &h, const QVariantList &history, const QVariantMa
         auto pin = w.id+" "+w.pin+" "+w.color;
         pins << pin;
         add(16,pin,"HDA");
-        add(19,w.id+" "+w.direction+" "+w.amps+" "+i18n("Presença a conferir"),"HDA + ALSA");
+        const auto jack=jackInfo(w);
+        const auto direction=jackDirection(w.direction);
+        hasLocation |= !jack.location.isEmpty();
+        hasProperties |= !jack.function.isEmpty() || !jack.color.isEmpty() || !direction.isEmpty();
+        if (jack.location.isEmpty()) partial << 17;
+        if (jack.function.isEmpty() || jack.color.isEmpty() || direction.isEmpty()) partial << 18;
+        add(17,w.id+" · "+(jack.location.isEmpty()?i18n("posição desconhecida"):jack.location),"HDA");
+        add(18,QStringList{w.id,jack.function.isEmpty()?i18n("função desconhecida"):jack.function,
+            jack.color.isEmpty()?i18n("cor desconhecida"):jack.color,
+            direction.isEmpty()?i18n("direção atual desconhecida"):direction}.join(" · "),"HDA");
+        add(19,w.id+" "+w.direction+" "+w.amps,"HDA + ALSA");
         if (ins.contains(w.id)) add(22,pin,"HDA",Estimated);
         if (outs.contains(w.id)) add(23,pin,"HDA",Estimated);
         if (ins.contains(w.id) && outs.contains(w.id)) add(24,pin+i18n(" · uma direção por vez"),"HDA",Estimated);
@@ -124,6 +147,8 @@ Report evaluate(const Hardware &h, const QVariantList &history, const QVariantMa
         if (w.has("HP")) add(26,w.id+" "+w.caps+" "+w.eapd+" "+w.controls,"HDA");
         if (!w.vref.isEmpty()) add(27,w.id+" "+w.vref,"HDA");
     }
+    if (!hasLocation) proofs[17]=Unknown;
+    if (!hasProperties) proofs[18]=Unknown;
     for (auto it=destinations.cbegin(); it!=destinations.cend(); ++it)
         add(13,it.key()+" → "+it.value().join(", "),"HDA",Estimated);
     const QString estimate = i18n("Rotas candidatas · reprodução %1, captura %2. Falta verificar formatos, PCMs e operação conjunta.",
@@ -140,6 +165,29 @@ Report evaluate(const Hardware &h, const QVariantList &history, const QVariantMa
     }
     add(10,h.digital.join("\n"),"HDA + ELD");
     add(19,h.controls.filter("Jack").join("\n"),"HDA + ALSA");
+    if (answers.contains(19)) add(19,i18n("Estado dos sensores de plugue no item 020."),"HDA + ALSA");
+    const auto sensors=jackStates(h.controls);
+    QStringList readings, phantoms;
+    bool anyReadable=false;
+    for (const auto &[name,connected] : sensors.asKeyValueRange()) {
+        if (!connected.has_value()) {
+            if (name.contains("Phantom Jack")) phantoms << name;
+            else readings << i18n("%1 · estado desconhecido",name);
+            partial << 20;
+            continue;
+        }
+        anyReadable=true;
+        auto status = *connected ? i18n("conectado") : i18n("desconectado");
+        if (detected.contains(name)) status+=i18n(" · conexão e retirada detectadas");
+        readings << name+" · "+status;
+    }
+    if (!phantoms.isEmpty())
+        readings << i18n("O driver não informa se há um plugue conectado nas portas abaixo (Phantom Jack).") << phantoms;
+    if (readings.isEmpty()) {
+        readings << i18n("Nenhum sensor de plugue legível. Presença desconhecida.");
+        partial << 20;
+    }
+    add(20,readings.join("\n"),"ALSA",anyReadable?Observed:Unknown);
     partial << 19 << 38 << 14 << 107 << 66 << 68;
     QSet<QString> listed;
     for (const auto &p : h.pcms) {
@@ -216,13 +264,17 @@ Report evaluate(const Hardware &h, const QVariantList &history, const QVariantMa
     for (auto value : history) {
         auto m = value.toMap();
         int id = m["id"].toInt();
-        if (id<1 || id>108 || catalog()[id-1].mode==Mode::Automatic) continue;
+        const auto *check=findCheck(id);
+        if (!check || check->mode==Mode::Automatic) continue;
         auto expected = observation(h,id,Waiting,Unknown,{},{},{});
         if (m["config"]!=expected["config"] || m["version"]!=expected["version"]) {
             m["state"] = Stale;
             m["proof"] = Unknown;
-        } else if (m["state"]==Done && m["proof"]==Physical)
-            confirmed[id] = qMax(confirmed.value(id),m["count"].toInt());
+        } else if (m["state"]==Done && m["proof"]==Physical) {
+            const int count=m["count"].toInt();
+            // A corrected physical count replaces the previous one, even if smaller.
+            confirmed[id] = id==15?count:qMax(confirmed.value(id),count);
+        }
         latest[id] = m;
     }
     auto metric = [&](int id,QString name,int declared,int current,int together) {
@@ -255,7 +307,7 @@ Report evaluate(const Hardware &h, const QVariantList &history, const QVariantMa
     const bool hasInputs=std::any_of(h.pcms.cbegin(),h.pcms.cend(),[](const Pcm &p){ return p.capture; });
     const bool hasOutputs=std::any_of(h.pcms.cbegin(),h.pcms.cend(),[](const Pcm &p){ return !p.capture; });
     const QStringList levels{i18n("Desconhecido"),i18n("Declarado"),i18n("Estimado"),i18n("Observado em execução"),i18n("Confirmado fisicamente")};
-    const QSet<int> specific{16,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36,37,38,39,40,92,93,94,97};
+    const QSet<int> specific{16,17,18,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36,37,38,39,40,92,93,94,97};
     for (auto &check : catalog()) {
         int id = check.id;
         auto row = latest.value(id);

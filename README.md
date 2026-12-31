@@ -33,7 +33,7 @@ O plugin fica em `$(qtpaths6 --plugin-dir)/plasma/kcms/systemsettings/`. O CMake
 
 ## Análises e Verificações
 
-Selecione uma placa física na segunda aba. O resumo mostra os canais de saída e de entrada, os pares estéreo confirmados e as verificações pendentes. Quando falta uma leitura atual, a tela identifica os valores declarados pela placa. As 66 leituras e análises passivas se atualizam automaticamente, mesmo sem cadastro de virtuais. Elas consultam o grafo local, os controles ALSA, `/proc/asound` e `/sys/class/sound`. Abrir a aba ou atualizar o inventário não abre PCMs nem pede autorização administrativa.
+Selecione uma placa física na segunda aba. O resumo mostra os canais de saída e de entrada, os pares estéreo confirmados e as verificações pendentes. Quando falta uma leitura atual, a tela identifica os valores declarados pela placa. As 69 leituras e análises passivas se atualizam automaticamente, mesmo sem cadastro de virtuais. Elas consultam o grafo local, os controles ALSA, `/proc/asound` e `/sys/class/sound`. Abrir a aba ou atualizar o inventário não abre PCMs nem pede autorização administrativa.
 
 ### Testar tudo
 
@@ -47,7 +47,19 @@ O lote cobre até nove itens em seis etapas. Uma única negociação verifica ca
 
 Em **Verificações manuais**, escolha uma etapa por vez para escuta, conferência de conectores ou alterações temporárias de hardware. Use volume baixo. O lote não inicia verificações guiadas nem aciona o auxiliar HDA. **Aplicar** continua exclusivo do cadastro.
 
-Em **Ver detalhes**, consulte o último lote e o catálogo de 108 itens em 12 grupos. Busque por número, pino, PCM ou canal e use **Revisar etapa** para um teste individual. A tabela técnica separa as três fontes de informação.
+No **015**, confira os conectores analógicos físicos e informe a quantidade de 1 a 256. Essa contagem alimenta a coluna **Confirmado** do item **100**. Use **Pular** se não puder conferir.
+
+Em **Ver detalhes**, três leituras dos conectores são automáticas.
+
+- **017** mostra a posição de cada conector analógico externo declarada pelo codec HDA.
+- **018** mostra a cor e a função originais e, separadamente, a direção configurada no pino.
+- **020** mostra o estado atual de cada sensor ALSA. O módulo sinaliza um ciclo quando observa o mesmo sensor passar de desconectado a conectado e voltar a desconectado. Conexões rápidas entre duas leituras podem passar despercebidas. Se o sensor estiver ausente ou ilegível, a presença fica desconhecida. Controles do tipo **Phantom Jack** não informam se há um plugue conectado.
+
+Dados incompletos nesses itens não geram perguntas. Os identificadores **090** e **091** foram retirados do catálogo sem renumerar os demais. As respostas antigas desses cinco itens permanecem no histórico local e são ignoradas nas análises e nos relatórios atuais.
+
+Nos testes de escuta, ajuste **Volume dos bipes** antes ou durante o teste. O nível começa em −40 dBFS e vai de −60 a −20 dBFS, sem alterar o volume do sistema. Por padrão a sequência toca uma vez. Marque **Repetir a sequência com pausas** para escolher de 2 a 10 execuções no total e pausas de 1 a 5 segundos. A ordem se mantém. Responda considerando uma única execução. A repetição admite até 120 segundos de áudio ou 9,5 segundos se o teste usar o auxiliar HDA. Use **Parar e restaurar** para interromper. Os pulsos de medição dos itens 087 e 089 mantêm nível e duração fixos.
+
+Em **Ver detalhes**, consulte o último lote e o catálogo de 106 itens em 12 grupos. Busque por número, pino, PCM ou canal e use **Revisar etapa** para um teste individual. A tabela técnica separa as três fontes de informação.
 
 - **Declarado** conta conectores externos, funções de conversão analógicas e a largura que o hardware anuncia. Os modos alternativos USB não se somam.
 - **Agora** mostra os caminhos selecionados sem mute total e os canais de interfaces completas no perfil atual. Uma rota selecionada ainda depende de sinal e da conferência do conector.
@@ -65,7 +77,7 @@ O auxiliar registra os campos em `/run/kvirt-hda-<chave>.json` antes de escrever
 
 O catálogo descreve o critério completo de cada item. Ainda há verificações parciais. A busca de rotas usa as conexões e seleções HDA com orçamento limitado. Não esgota combinações de perfil, formato, taxa e relógio. Os itens 087 e 089 usam um retorno físico de linha 1:1. Em duas passagens separadas por pelo menos 2,5 segundos, conforme a quantidade de canais, calculam o tempo até o limiar e o nível RMS relativo em dB. O atraso inclui os buffers de software. Um retorno ausente, saturado ou abaixo do ruído fica inconclusivo. Os ensaios não certificam vazamento, deriva física ou sincronismo de amostras. Os controles de microfone e a persistência no boot não são modificados.
 
-A suíte `lotes-de-analise` simula negociação, consentimento, falhas, cancelamento, retomada e validade dos resultados por perfil. A suíte `analises-e-recuperacao` verifica a matriz 66/16/26, a topologia simulada ALC662, os mapas 8×8, as variantes de 5.1, a remoção da placa, os buffers de 9 e 64 canais, USB, falhas de fluxo, frequências e retornos sintéticos, histórico e reversão em memória. `formulario` também cobre a troca de abas em 720×610 e 390×610 e a abertura dos diálogos sem iniciar ensaios. Ainda é necessária uma bancada com escuta, captura autorizada, retorno de linha e conferência dos registros HDA após interrupções. Valide também uma placa com arquitetura diferente. A simulação não comprova os resultados físicos da placa do usuário.
+A suíte `lotes-de-analise` simula negociação, consentimento, falhas, cancelamento, retomada e validade dos resultados por perfil. A suíte `analises-e-recuperacao` verifica a distribuição de 69 análises automáticas, 16 testes com autorização e 21 verificações guiadas, a topologia simulada ALC662, os mapas 8×8, as variantes de 5.1, a remoção da placa, os buffers de 9 e 64 canais, USB, falhas de fluxo, frequências e retornos sintéticos, histórico e reversão em memória. `formulario` também cobre a troca de abas em 720×610 e 390×610 e a abertura dos diálogos sem iniciar ensaios. Ainda é necessária uma bancada com escuta, captura autorizada, retorno de linha e conferência dos registros HDA após interrupções. Valide também uma placa com arquitetura diferente. A simulação não comprova os resultados físicos da placa do usuário.
 
 ## Retask
 

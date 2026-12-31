@@ -288,6 +288,160 @@ private Q_SLOTS:
         QTRY_VERIFY(!c.reading() && !c.refreshing());
         QCOMPARE(f.calls,QList<int>({88}));
     }
+    void connectorReview() {
+        Fixture f;
+        f.prepare();
+        AlsaInventory inventory(f.files.path());
+        const auto cards=inventory.cards({});
+        QCOMPARE(cards.size(),1);
+        auto h=cards.first();
+        inventory.inspect(h,nullptr);
+        EvidenceStore prior(h);
+        prior.history << observation(h,91,Partial,Unknown,"manual","old reference","old");
+        QVERIFY(prior.save());
+        AnalysisController c(inventory,f.runner());
+        QSignalSpy questions(&c,&AnalysisController::ask);
+        c.activate(true);
+        QTRY_VERIFY(!c.reading());
+        const auto count=c.review(15);
+        QVERIFY(count["manual"].toBool());
+        const auto token=count["token"].toString();
+        QVERIFY(!token.isEmpty());
+        for (int id : {0,17,18,20,90,91,109}) {
+            QVERIFY(c.review(id).isEmpty());
+            QVERIFY(c.reviewProfile(id).isEmpty());
+            c.start(id,token,{0},{},{},48000,false);
+            c.answer(id,token,"manual",false);
+            c.answer(id,token,{},true);
+            QVERIFY(!c.testing());
+        }
+        QCOMPARE(c.review(96)["id"].toInt(),96);
+        QCOMPARE(c.review(99)["id"].toInt(),99);
+        for (const auto &invalid : {"0","-1","257","texto"}) c.answer(15,token,invalid,false);
+        QCOMPARE(EvidenceStore(h).history.size(),1);
+        c.answer(15,token,"3",false);
+        c.refresh();
+        QTRY_VERIFY(!c.reading());
+        const auto saved=EvidenceStore(h).history;
+        QCOMPARE(saved.size(),2);
+        QCOMPARE(saved.first().toMap()["answer"].toString(),"old reference");
+        QCOMPARE(saved.last().toMap()["id"].toInt(),15);
+        QCOMPARE(saved.last().toMap()["proof"].toInt(),int(Physical));
+        QCOMPARE(c.metrics().first().toMap()["confirmed"].toString(),"3");
+        c.answer(15,c.review(15)["token"].toString(),"2",false);
+        QCOMPARE(c.metrics().first().toMap()["confirmed"].toString(),"2");
+        QVERIFY(f.calls.isEmpty() && questions.isEmpty());
+    }
+    void plugCheck() {
+        const QStringList empty{"Front Jack #0 = 0","Rear Jack = 0"};
+        const QStringList front{"Front Jack #0 = 1","Rear Jack = 0"};
+        const QStringList both{"Front Jack #0 = 1","Rear Jack = 1"};
+        PlugCheck check;
+        check.observe(empty,front);
+        QVERIFY(check.detected.isEmpty());
+        check.observe(front,empty);
+        QCOMPARE(check.detected,QSet<QString>{"Front Jack #0"});
+        Hardware h;
+        h.controls=empty;
+        auto sensor=evaluate(h,{},{},check.detected).row(20);
+        QCOMPARE(sensor["state"].toInt(),int(Done));
+        QCOMPARE(sensor["proof"].toInt(),int(Observed));
+        QVERIFY(sensor["answer"].toString().contains("Front Jack #0 · desconectado"));
+        QVERIFY(sensor["answer"].toString().contains("conexão e retirada"));
+        check.observe(empty,{});
+        QVERIFY(check.detected.isEmpty());
+
+        check.observe(front,both); // Rear inserted, front already present.
+        const QStringList rear{"Front Jack #0 = 0","Rear Jack = 1"};
+        check.observe(both,rear);
+        QVERIFY(check.detected.isEmpty());
+        check.observe(rear,{});
+        QVERIFY(check.inserted.isEmpty());
+        check.observe({},both);
+        check.observe(both,empty);
+        QVERIFY(check.detected.isEmpty());
+    }
+    void unreadableSensors() {
+        Hardware h;
+        h.controls={"Front Jack #0 = 1","Front Jack #0 = 0","Rear Jack = 2",
+                    "Jack Mode #0 = 1","Jack Detect #0 = 1","Speaker Phantom Jack #0 = 1"};
+        const auto states=jackStates(h.controls);
+        QCOMPARE(states.size(),3);
+        QVERIFY(!states.value("Speaker Phantom Jack #0").has_value());
+        QVERIFY(!states.value("Front Jack #0").has_value());
+        QVERIFY(!states.value("Rear Jack").has_value());
+        const auto unknown=evaluate(h,{},{}).row(20);
+        QCOMPARE(unknown["state"].toInt(),int(Partial));
+        QCOMPARE(unknown["proof"].toInt(),int(Unknown));
+        h.controls << "Line Out Jack #0 = 1";
+        const auto mixed=evaluate(h,{},{}).row(20);
+        QCOMPARE(mixed["state"].toInt(),int(Partial));
+        QCOMPARE(mixed["proof"].toInt(),int(Observed));
+        QVERIFY(mixed["answer"].toString().contains("estado desconhecido"));
+        h.controls={"Headphone Mic Phantom Jack #0 = 1","Line Out Front Phantom Jack #0 = 0"};
+        const auto phantom=evaluate(h,{},{}).row(20);
+        QCOMPARE(phantom["state"].toInt(),int(Partial));
+        QCOMPARE(phantom["proof"].toInt(),int(Unknown));
+        QVERIFY(phantom["answer"].toString().contains("driver não informa"));
+        QVERIFY(!phantom["answer"].toString().contains("· conectado"));
+        QVERIFY(!phantom["manualAvailable"].toBool());
+    }
+    void beepPreview() {
+        AnalysisController c;
+        QCOMPARE(c.beepPreview(43,2,-45,3,2)["seconds"].toInt(),6);
+        QCOMPARE(c.beepPreview(43,2,-60,1,1)["seconds"].toInt(),4);
+        for (int id : {20,42,87,88,89}) QVERIFY(c.beepPreview(id,2,-40,1,2).isEmpty());
+        QVERIFY(c.beepPreview(43,0,-40,1,2).isEmpty());
+        QVERIFY(c.beepPreview(43,probeBudget+1,-40,1,2).isEmpty());
+        for (const auto options : QList<Beeps>{{-19,1,2},{-45,0,2},{-45,3,6}}) {
+            const auto info=c.beepPreview(43,2,options.levelDb,options.plays,options.pauseSeconds);
+            QVERIFY(!info["reason"].toString().isEmpty());
+            QVERIFY(!info.contains("seconds"));
+        }
+        QVERIFY(!c.beepPreview(28,2,-45,4,3)["reason"].toString().isEmpty());
+    }
+    void liveBeepsDuringPoll() {
+        Fixture f;
+        f.prepare();
+        std::atomic_int heard{0};
+        AnalysisController c(AlsaInventory(f.files.path()),[&](Hardware h,Request req,std::atomic_bool &stop,QList<PcmFormat> *) {
+            f.calls << req.id;
+            f.invalidRequest=req.beeps!=Beeps{-45,3,2} || !req.liveLevel;
+            while (req.liveLevel && !stop) {
+                heard=req.liveLevel->load();
+                QThread::msleep(2);
+            }
+            return QVariantList{observation(h,req.id,Cancelled,Unknown,"ALSA","cancelled","single")};
+        });
+        c.activate(true);
+        QTRY_VERIFY(!c.reading());
+        const auto info=c.review(43);
+        QVERIFY(info["beeps"].toBool());
+        QVERIFY(!c.review(42)["beeps"].toBool());
+        const auto pcms=info["pcms"].toList();
+        QCOMPARE(pcms.size(),1);
+        QSignalSpy levels(&c,&AnalysisController::beepLevelChanged);
+        c.update({});
+        QVERIFY(c.reading() && !c.refreshing());
+        c.start(43,info["token"].toString(),{pcms.first().toMap()["index"]},{},{},48000,false,-45,3,2);
+        QVERIFY(c.testing() && !c.beeping());
+        QTRY_COMPARE(heard.load(),-45);
+        QVERIFY(c.beeping());
+        QCOMPARE(c.beepLevel(),-45);
+        c.setBeepLevel(-19);
+        QCOMPARE(c.beepLevel(),-45);
+        c.setBeepLevel(-30);
+        QTRY_COMPARE(heard.load(),-30);
+        QCOMPARE(c.beepLevel(),-30);
+        c.stop();
+        QTRY_VERIFY(!c.testing() && !c.reading());
+        QVERIFY(!c.beeping());
+        c.setBeepLevel(-20);
+        QCOMPARE(c.beepLevel(),Beeps{}.levelDb);
+        QCOMPARE(levels.count(),3);
+        QCOMPARE(f.calls,QList<int>{43});
+        QVERIFY(!f.invalidRequest);
+    }
     void cancelAndResume() {
         Fixture f;
         f.prepare();

@@ -1,7 +1,47 @@
 #include "catalog.h"
+#include "topology.h"
 #include <KLocalizedString>
+#include <algorithm>
 
 namespace Kvirt {
+JackInfo jackInfo(const Widget &w)
+{
+    static const QMap<QString,QString> functions{
+        {"Line Out",i18n("Saída de linha")},{"Line In",i18n("Entrada de linha")},
+        {"HP Out",i18n("Fone")},{"Mic",i18n("Microfone")},{"Speaker",i18n("Alto-falante")},
+        {"Aux",i18n("Auxiliar")},{"CD",i18n("CD")},{"Telephony",i18n("Telefonia")},
+        {"Modem Line",i18n("Linha de modem")},{"Modem Hand",i18n("Telefone do modem")}};
+    static const QMap<QString,QString> locations{
+        {"Rear",i18n("traseira")},{"Front",i18n("frontal")},{"Left",i18n("lateral esquerda")},
+        {"Right",i18n("lateral direita")},{"Top",i18n("superior")},{"Bottom",i18n("inferior")},
+        {"Rear Panel",i18n("painel traseiro")},{"Drive Bar",i18n("baia de unidade")},
+        {"Drive Bay",i18n("baia de unidade")},{"Riser",i18n("placa de expansão")},
+        {"Mobile-In",i18n("interior da tampa")},{"Mobile-Out",i18n("exterior da tampa")}};
+    static const QMap<QString,QString> colors{{"Blue",i18n("Azul")},{"Pink",i18n("Rosa")},{"Green",i18n("Verde")},
+        {"Black",i18n("Preto")},{"Orange",i18n("Laranja")},{"Red",i18n("Vermelho")},{"Grey",i18n("Cinza")},
+        {"White",i18n("Branco")},{"Yellow",i18n("Amarelo")},{"Purple",i18n("Roxo")}};
+    // Pin Default describes the declared use. Pin-ctls reports the active direction separately.
+    const auto pin = w.pin.section("] ",1);
+    const auto function = pin.section(" at ",0,0).trimmed();
+    const auto position = pin.section(" at ",1).trimmed();
+    const auto region = position.section(' ',0,0);
+    auto location = locations.value(position);
+    if (region=="Ext" || region=="Sep" || region=="Oth") {
+        location = locations.value(position.section(' ',1));
+        if (region=="Sep" && !location.isEmpty()) location=i18n("unidade separada · %1",location);
+    }
+    const auto color = w.color.section("Color = ",1).trimmed();
+    return {functions.value(function),location,colors.value(color)};
+}
+
+QString jackDescription(const Widget &w)
+{
+    const auto jack = jackInfo(w);
+    QStringList parts{w.id,jack.function,jack.location,jack.color};
+    parts.removeAll(QString{});
+    return parts.join(" · ");
+}
+
 QStringList groupNames()
 {
     return {
@@ -52,17 +92,17 @@ const QList<Check> &catalog()
         {14, 2, Mode::Automatic, 2, i18n("Limite de canais independentes"),
          i18n("Calcular o maior conjunto de rotas compatíveis conhecido. Separar teto estimado e quantidade confirmada em conjunto.")},
         {15, 3, Mode::Guided, 5, i18n("Conferência dos conectores"),
-         i18n("Comparar a lista detectada com a placa e o gabinete. Pedir confirmação de conectores reais, internos e ausentes.")},
+         i18n("Conte os conectores analógicos externos da placa, incluindo os do painel frontal. Conte cada conector uma vez, mesmo que aceite entrada e saída.")},
         {16, 3, Mode::Automatic, 2, i18n("Endereços dos pinos"),
          i18n("Mapear endereço de codec e NID em HDA. Usar o identificador equivalente em outros drivers, se existir.")},
-        {17, 3, Mode::Guided, 5, i18n("Localização"),
-         i18n("Mostrar a posição declarada. Pedir que o usuário identifique o painel e corrija diferenças de cabeamento.")},
-        {18, 3, Mode::Guided, 5, i18n("Cor e função original"),
-         i18n("Exibir a descrição inicial e a função atual. Conferir cor e legenda impressas, preservando as duas fontes.")},
+        {17, 3, Mode::Automatic, 2, i18n("Localização"),
+         i18n("Posição de cada conector analógico externo informada pelo codec HDA.")},
+        {18, 3, Mode::Automatic, 2, i18n("Cor e função original"),
+         i18n("Cor e função declaradas pelo codec HDA, com a direção configurada atualmente em cada pino.")},
         {19, 3, Mode::Automatic, 1, i18n("Estado dos conectores"),
          i18n("Distinguir direção, habilitação, mute e presença do plugue. Presença desconhecida não indica ausência.")},
-        {20, 3, Mode::Guided, 5, i18n("Detecção de plugue"),
-         i18n("Se houver sensor, pedir inserção e retirada do plugue. Correlacionar os dois eventos com o mesmo conector.")},
+        {20, 3, Mode::Automatic, 1, i18n("Detecção de plugue"),
+         i18n("Estado atual dos sensores ALSA e ciclos de conexão e retirada observados durante as leituras automáticas.")},
         {21, 3, Mode::Guided, 5, i18n("Mono ou estéreo no jack"),
          i18n("Alternar sinais esquerdo e direito e pedir confirmação de cada lado em equipamento estéreo.")},
         {22, 4, Mode::Automatic, 2, i18n("Entrada possível"),
@@ -201,10 +241,6 @@ const QList<Check> &catalog()
          i18n("Manter fluxos ativos por duração definida e registrar interrupções, xruns e mudanças de formato.")},
         {89, 10, Mode::Guided, 5, i18n("Latência e sincronização física"),
          i18n("Conectar retorno de linha adequado e medir ida e volta, diferença entre canais e deriva. Separar a estimativa de software.")},
-        {90, 10, Mode::Guided, 5, i18n("Validação externa"),
-         i18n("Registrar a forma de confirmação, o equipamento usado e o resultado físico. Permitir pular sem marcar aprovação.")},
-        {91, 11, Mode::Guided, 5, i18n("Referência de fábrica"),
-         i18n("Se necessário, pedir documentação de origem ou uma referência conhecida. Sem prova, preservar o estado desconhecido.")},
         {92, 11, Mode::Automatic, 1, i18n("Configuração inicial da BIOS"),
          i18n("Ler a configuração inicial dos pinos quando exposta. Separar a referência de firmware do estado atual.")},
         {93, 11, Mode::Automatic, 1, i18n("Ajustes do driver"),
@@ -241,5 +277,14 @@ const QList<Check> &catalog()
          i18n("Classificar cada resultado por evidência, condição e validade. Relacionar a fonte, o horário e a próxima ação útil.")},
     };
     return checks;
+}
+
+const Check *findCheck(int id)
+{
+    // IDs are stable across versions, including gaps left by retired checks.
+    const auto &checks=catalog();
+    auto it=std::lower_bound(checks.cbegin(),checks.cend(),id,
+                             [](const Check &check,int key){ return check.id<key; });
+    return it!=checks.cend() && it->id==id ? &*it : nullptr;
 }
 }
