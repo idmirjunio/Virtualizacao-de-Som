@@ -7,14 +7,13 @@ bool batchable(int id);
 int coveredChecks(int id);
 QString stepName(int id);
 
-// One authorization fixes the set of endpoints. Only the negotiated PCM parameters
-// may be filled in later, using the results of the first step.
+// Discovery may narrow the authorized PCM and stage lists, never extend them.
 struct BatchPlan {
-    Request negotiation, flow;
+    Request negotiation, flow, discovery;
     QList<int> stages;
     QStringList excluded, targets;
     QString reason, limitation;
-    bool captureAvailable = false;
+    bool captureAvailable = false, resolving = false, repeatAll = false;
     int reused = 0;
 
     int seconds(int stage) const;

@@ -72,10 +72,11 @@ QVariantList runSession(Hardware h, Request req, std::atomic_bool &stop, QList<P
         return result;
     };
     const auto *check = findCheck(req.id);
-    if (!check || check->mode==Mode::Automatic || manualOnly(req.id))
+    const bool discovery=req.id==54 && req.batch;
+    if (!check || (check->mode==Mode::Automatic && !discovery) || manualOnly(req.id))
         return {};
     if (stop) return refuse(i18n("Cancelado"));
-    if (req.batch && (check->mode!=Mode::Authorized || needsHelper(req.id)))
+    if (req.batch && !discovery && (check->mode!=Mode::Authorized || needsHelper(req.id)))
         return refuse(i18n("Esta etapa exige uma revisão individual."));
     if (!h.block.isEmpty() || h.ambiguous || !environmentError().isEmpty() || (needsCapture(req.id) && !req.capture))
         return refuse(i18n("Identidade ou autorização insuficiente."));
@@ -100,6 +101,48 @@ QVariantList runSession(Hardware h, Request req, std::atomic_bool &stop, QList<P
         const auto &before=h.pcms[index], &now=live.pcms[index];
         if (before.device!=now.device || before.sub!=now.sub || before.capture!=now.capture ||
             (now.capture && !req.capture)) return refuse(i18n("Seleção alterada ou captura não autorizada."));
+    }
+    if (discovery) {
+        if (req.selected.isEmpty() || !probeLimit(live,req).isEmpty())
+            return refuse(i18n("Seleção inválida para identificar os PCMs."));
+        PcmMap found;
+        QSet<QString> conflicts;
+        bool inputs=false, outputs=false;
+        QStringList details;
+        for (int index : req.selected) {
+            const auto &pcm=live.pcms.at(index);
+            if (stop || pcm.sub!=0) return refuse(i18n("Identificação dos PCMs interrompida."));
+            (pcm.capture?inputs:outputs)=true;
+            auto one=req;
+            one.selected={index};
+            const auto sample=probe(live,one,stop);
+            if (stop || sample.state==Blocked || sample.state==Cancelled) return refuse(sample.details);
+            if (sample.state==Failed) {
+                record(54,Failed,sample.details);
+                return result;
+            }
+            if (sample.bindings.isEmpty()) details << pcm.label()+i18n(" · associação inconclusiva");
+            for (const auto &[node,b] : sample.bindings.asKeyValueRange()) {
+                if (found.contains(node)) conflicts << node;
+                found[node]=b;
+            }
+        }
+        for (const auto &node : conflicts) found.remove(node);
+        bool complete=!found.isEmpty() && conflicts.isEmpty();
+        for (const auto &r : live.solution.routes) {
+            if (!(r.capture?inputs:outputs) || !live.topology.nodes.value(r.converter).pcm.isEmpty()) continue;
+            if (!found.contains(r.converter)) complete=false;
+        }
+        details << (complete?i18n("Mapeamento dos PCMs verificado."):
+            i18n("Alguns conversores ficaram sem PCM comprovado. Consulte o item 054."));
+        record(54,complete?Done:Partial,details.join("\n"),found.isEmpty()?Unknown:Observed);
+        auto m=result.last().toMap();
+        m["board"]=live.key;
+        m["testedInputs"]=inputs;
+        m["testedOutputs"]=outputs;
+        m["pcmMap"]=encodeBindings(found);
+        result.last()=m;
+        return result;
     }
     if (req.id==30 && !validatePins(live,req.nodes,req.capture))
         return refuse(i18n("Direções inválidas, conflitantes ou sem autorização de captura."));

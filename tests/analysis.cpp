@@ -444,6 +444,98 @@ private Q_SLOTS:
             QVERIFY(!pending);
         }
     }
+    void pcmDiscovery()
+    {
+        QTemporaryDir root;
+        QVERIFY(root.isValid());
+        qputenv("XDG_STATE_HOME",root.path().toUtf8());
+        auto h=reference();
+        h.token="board";
+        h.pcms={{0,0,false,"Analog","closed"},{2,0,false,"Alt","closed"}};
+        for (const auto &pcm : h.pcms) {
+            auto &iface=h.session.interfaces[pcm.name];
+            iface.pcm=QString::number(pcm.device);
+            iface.expected=pcm.device==0?4:2;
+            for (int i=0;i<iface.expected;++i) iface.ports[i]=QString::number(i);
+        }
+        h.session.locked=true;
+        const auto live=h.topology;
+        for (auto &w : h.topology.nodes) w.stream=0;
+        const auto idle=evaluate(h,{},{});
+        const auto summary=idle.row(54)["answer"].toString();
+        QVERIFY(summary.contains("1/0x02") && summary.contains("PCM 0") && summary.contains("PCM 2"));
+        QVERIFY(summary.contains("1/0x03") && summary.contains("4 canais"));
+        QCOMPARE(idle.row(54)["state"].toInt(),int(Partial));
+        Retask plan;
+        plan.update(h,idle,{});
+        const int surround=plan.view()["outputs"].toStringList().indexOf("Surround 5.1");
+        plan.choose(surround,0);
+        QVERIFY(plan.defaults(53).isEmpty());
+        auto preview=planBatch(h,{},plan,false,false,plan.scope(30));
+        QVERIFY(preview.resolving && preview.reason.isEmpty());
+        QCOMPARE(preview.stages.first(),54);
+        QCOMPARE(preview.discovery.selected,QList<int>({0,1}));
+        QCOMPARE(preview.discovery.widths[0],4);
+        QVERIFY(!preview.discovery.capture);
+        QVERIFY(planBatch(h,{},plan,false,false,{}).stages.contains(54));
+        auto duplex=h;
+        duplex.session.locked=false;
+        duplex.pcms << Pcm{0,0,true,"In","closed"};
+        duplex.topology.nodes["1/0x09"].type="Audio Input";
+        Route input;
+        input.converter="1/0x09";
+        input.capture=true;
+        duplex.solution.routes << input;
+        const auto playback=planBatch(duplex,{},plan,false,false,{});
+        QVERIFY(!playback.discovery.capture && !playback.discovery.selected.contains(2));
+        const auto capture=planBatch(duplex,{},plan,true,false,{});
+        QVERIFY(capture.discovery.capture && capture.discovery.selected.contains(2));
+        duplex.busy=true;
+        QVERIFY(planBatch(duplex,{},plan,true,false,{}).stages.isEmpty());
+
+        const Progress flow{0,false,4,100,500,true};
+        auto map=observedPcms(live,flow);
+        QCOMPARE(map.size(),2);
+        QCOMPARE(map["1/0x03"].offset,2);
+        QCOMPARE(map["1/0x03"].device,0);
+        QVERIFY(observedPcms(live,{0,false,4,100,100,true}).isEmpty());
+        QVERIFY(!observedPcms(live,{0,false,2,100,500,true}).contains("1/0x03"));
+        auto conflict=live;
+        conflict.nodes["1/0x04"].stream=1;
+        QVERIFY(observedPcms(conflict,flow).isEmpty());
+        map.insert(observedPcms(live,{2,false,2,100,500,true}));
+        auto m=observation(h,54,Done,Observed,"ALSA + HDA","test","verified");
+        m["board"]=h.key;
+        m["pcmMap"]=encodeBindings(map);
+        m["testedOutputs"]=true;
+        EvidenceStore store(h);
+        store.history << m;
+        QVERIFY(store.save());
+        const auto saved=EvidenceStore(h).history;
+        const auto after=evaluate(h,saved,{});
+        QCOMPARE(after.row(54)["proof"].toInt(),int(Observed));
+        QCOMPARE(after.row(54)["state"].toInt(),int(Done));
+        QVERIFY(after.row(54)["answer"].toString().contains("canais 3–4"));
+        plan.update(h,after,saved);
+        QVERIFY(!plan.view()["pending"].toList().contains(54));
+        QVERIFY(plan.accepts(82,{0,1},{{0,4},{1,2}},{}));
+        QVERIFY(!planBatch(h,saved,plan,false,false,{}).stages.contains(54));
+        QVERIFY(planBatch(h,saved,plan,false,true,{}).stages.contains(54));
+        QVERIFY(!planBatch(h,saved,plan,false,false,plan.scope(30)).resolving);
+        auto other=h;
+        other.config="changed";
+        QVERIFY(measuredPcms(other,saved).isEmpty());
+        other=h;
+        other.key="different-card";
+        QVERIFY(measuredPcms(other,saved).isEmpty());
+        other=h;
+        other.topology.nodes["1/0x02"].pcm.clear();
+        QVERIFY(!measuredPcms(other,saved).contains("1/0x03"));
+        m["state"]=Partial;
+        m["proof"]=Unknown;
+        m["pcmMap"]=QVariantMap{};
+        QVERIFY(measuredPcms(h,saved+QVariantList{m}).isEmpty());
+    }
     void retaskProfiles()
     {
         auto h=reference();

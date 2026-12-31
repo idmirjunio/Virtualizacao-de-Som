@@ -62,6 +62,7 @@ int durationMs(int id,int outputs,Beeps beeps)
         beeps.pauseSeconds<1 || beeps.pauseSeconds>5) return 0;
     if (id==87 || id==89) return 100+qMax(2500,500+outputs*250)*2;
     if (id==88) return 6000;
+    if (id==54) return 1600;
     const auto *check = findCheck(id);
     if (!check || check->mode==Mode::Automatic || manualOnly(id)) return 0;
     if (check->mode!=Mode::Guided) return 1600;
@@ -187,6 +188,16 @@ static QList<Binding> bindings(const Topology &t,const QList<Progress> &flows)
     return observed;
 }
 
+PcmMap observedPcms(const Topology &t,const Progress &flow)
+{
+    PcmMap result;
+    if (!simultaneous({flow},false,1)) return result;
+    // Only a unique stream anchored by a codec Device entry can identify a PCM.
+    for (const auto &b : bindings(t,{flow}))
+        result[b.converter]={b.device,b.stream,b.offset,b.width,flow.channels,flow.capture};
+    return result;
+}
+
 QStringList assignments(const Topology &t,const QList<Progress> &flows)
 {
     QStringList result;
@@ -254,7 +265,7 @@ constexpr snd_pcm_format_t pcmFormats[] {
 // Validate the entire selection before opening even the first device.
 QString selectionProblem(const Hardware &h,const Request &req,bool negotiation,Mode mode)
 {
-    if (req.batch && (mode!=Mode::Authorized || needsHelper(req.id)))
+    if (req.batch && req.id!=54 && (mode!=Mode::Authorized || needsHelper(req.id)))
         return i18n("Esta etapa exige uma revisão individual.");
     QSet<QPair<int,bool>> seen;
     bool input=false,output=false;
@@ -267,7 +278,7 @@ QString selectionProblem(const Hardware &h,const Request &req,bool negotiation,M
             return i18n("Seleção de PCMs ou canais inválida.");
         seen.insert({p.device,p.capture});
         (p.capture?input:output)=true;
-        if (!negotiation && std::none_of(std::begin(pcmFormats),std::end(pcmFormats),[&](auto f){
+        if (!negotiation && req.id!=54 && std::none_of(std::begin(pcmFormats),std::end(pcmFormats),[&](auto f){
             return req.formats.value(index)==QLatin1String(snd_pcm_format_name(f));
         })) return i18n("Formato não negociado para o PCM selecionado.");
     }
@@ -374,7 +385,8 @@ Sample failure(int code)
 Sample probe(const Hardware &h, const Request &req, std::atomic_bool &stop)
 {
     const auto *check = findCheck(req.id);
-    if (!check || check->mode==Mode::Automatic || manualOnly(req.id))
+    const bool discovery=req.id==54 && req.batch && req.selected.size()==1;
+    if (!check || (check->mode==Mode::Automatic && !discovery) || manualOnly(req.id))
         return {Blocked,i18n("Esta verificação não admite um ensaio de áudio.")};
     if (req.selected.isEmpty() || !QList<int>{44100,48000,96000}.contains(req.rate))
         return {Blocked,i18n("Selecione os PCMs e o formato.")};
@@ -407,7 +419,7 @@ Sample probe(const Hardware &h, const Request &req, std::atomic_bool &stop)
             if (!valid) return {Blocked,i18n("Placa substituída ou desconectada.")};
         }
         QString tuple;
-        const int wanted=req.widths.value(index,2);
+        int wanted=req.widths.value(index,2);
         unsigned minWidth=1,maxWidth=0;
         if (code>=0) code=s.channelRange(minWidth,maxWidth);
         if (code<0 || minWidth>probeBudget) {
@@ -417,6 +429,7 @@ Sample probe(const Hardware &h, const Request &req, std::atomic_bool &stop)
             complete=false;
             continue;
         }
+        if (discovery && unsigned(wanted)>maxWidth) wanted=int(maxWidth);
         if (negotiation) {
             QSet<int> widths{1,2,4,6,8,9,16,32,64,int(minWidth),int(qMin(maxWidth,unsigned(probeBudget))),wanted};
             bool accepted=false;
@@ -441,7 +454,7 @@ Sample probe(const Hardware &h, const Request &req, std::atomic_bool &stop)
         code=-EINVAL;
         for (auto format : pcmFormats) {
             if (stop) return {Cancelled,i18n("Cancelado")};
-            if (req.batch && req.formats.value(index)!=QLatin1String(snd_pcm_format_name(format))) continue;
+            if (req.batch && !discovery && req.formats.value(index)!=QLatin1String(snd_pcm_format_name(format))) continue;
             code=s.configure(wanted,req.rate,format,tuple);
             if (code>=0) formats << PcmFormat{index,wanted,req.rate,QString::fromLatin1(snd_pcm_format_name(format))};
             if (code!=-EINVAL && code!=-EOPNOTSUPP) break;
@@ -543,6 +556,10 @@ Sample probe(const Hardware &h, const Request &req, std::atomic_bool &stop)
     }
     if (!simultaneous(progress,duplex,QList<int>{55,59}.contains(req.id)?2:1))
         return {Partial,details.join("\n")+i18n("\nSem avanço conjunto comprovado.")};
+    if (discovery) {
+        auto map=observedPcms(t,progress.first());
+        return {map.isEmpty()?Partial:Done,details.join("\n"),{},outputs,0,{},map};
+    }
     if (req.id==59) details << i18n("Diferença de avanço nos extremos · %1 quadros. Sincronismo não comprovado.",
         (progress.last().last-progress.last().first)-(progress.first().last-progress.first().first));
     if (guided && !req.wiring.isEmpty() && !routeObserved(t,progress,req.wiring))

@@ -518,6 +518,61 @@ private Q_SLOTS:
             QVERIFY(!c.batchResult().isEmpty());
         }
     }
+    void resolveBeforeProfile() {
+        for (bool resolved : {false,true}) {
+            Fixture f;
+            f.prepare();
+            f.write("/proc/asound/card0/pcm2p/info","name: Alt");
+            f.write("/proc/asound/card0/pcm2p/sub0/status","closed");
+            QByteArray codec="Address: 1\n";
+            for (int i=0;i<3;++i) {
+                const auto dac="0x0"+QByteArray::number(i+2);
+                codec+="Node "+dac+" [Audio Output] wcaps 0x41d: Stereo\n";
+                if (i!=1) codec+=" Device: name=Analog, device="+QByteArray::number(i)+"\n";
+                codec+=" Converter: stream=0, channel=0\n";
+                codec+="Node 0x1"+QByteArray::number(i+4)+" [Pin Complex] wcaps 0x1: Stereo\n";
+                codec+=" Pincap 0x10: OUT\n Pin Default 0x0: [Jack] Line Out at Ext Rear\n";
+                codec+=" Pin-ctls: 0x40: OUT\n Connection: 1\n "+dac+"\n";
+            }
+            f.write("/proc/asound/card0/codec#1",codec);
+            AnalysisController c(AlsaInventory(f.files.path()),[&](Hardware h,Request req,std::atomic_bool &,QList<PcmFormat> *formats) {
+                f.calls << req.id;
+                f.invalidRequest |= !req.batch || req.capture;
+                for (int i : req.selected) {
+                    f.invalidRequest |= h.pcms[i].capture;
+                    if (req.id==53) *formats << PcmFormat{i,req.widths[i],48000,"S16_LE"};
+                }
+                auto m=observation(h,req.id,Done,Observed,"ALSA","test","session");
+                if (req.id==54) {
+                    m["board"]=h.key;
+                    m["testedOutputs"]=true;
+                    if (resolved) m["pcmMap"]=encodeBindings({{"1/0x02",{0,1,0,2,4,false}},{"1/0x03",{0,1,2,2,4,false}}});
+                    else { m["state"]=Partial; m["proof"]=Unknown; }
+                }
+                return QVariantList{m};
+            });
+            c.activate(true);
+            QTRY_VERIFY(!c.reading());
+            const auto i=c.retask()["outputs"].toStringList().indexOf("Surround 5.1");
+            QVERIFY(i>0);
+            c.choose(i,0);
+            const auto key=c.retask()["key"].toString();
+            auto preview=c.previewBatch(false,false,key);
+            QVERIFY(preview["resolving"].toBool() && preview["reason"].toString().isEmpty());
+            c.startBatch(preview["token"].toString(),false,false,key);
+            QTRY_VERIFY(!c.testing() && !c.reading());
+            QVERIFY(!f.invalidRequest);
+            if (resolved) {
+                QCOMPARE(f.calls,QList<int>({54,53,55,59,88}));
+                QVERIFY(!c.retask()["pending"].toList().contains(54));
+                QVERIFY(c.reviewProfile(82)["reason"].toString().isEmpty());
+                QCOMPARE(c.batchResult()["scopeKey"],c.retask()["key"]);
+            } else {
+                QCOMPARE(f.calls,QList<int>{54});
+                QVERIFY(c.retask()["pending"].toList().contains(54));
+            }
+        }
+    }
     void profileOnly() {
         Fixture f;
         f.prepare();

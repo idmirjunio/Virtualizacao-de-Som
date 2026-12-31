@@ -29,20 +29,6 @@ QStringList names(const QList<Arrangement> &arrangements)
     for (auto &a : arrangements) result << a.label;
     return result;
 }
-QString pcmFor(const Hardware &hw,const Route &route)
-{
-    const auto w = hw.topology.nodes.value(route.converter);
-    if (!w.pcm.isEmpty()) return w.pcm;
-    if (w.stream<=0) return {};
-    QSet<QString> possible;
-    for (auto &other : hw.topology.nodes)
-        if (other.id.section('/',0,0)==w.id.section('/',0,0) && other.type==w.type && other.stream==w.stream
-            && !other.pcm.isEmpty()) possible.insert(other.pcm);
-    if (possible.size()!=1) return {};
-    for (auto &p : hw.pcms)
-        if (p.advancing && p.capture==route.capture && QString::number(p.device)==*possible.begin()) return *possible.begin();
-    return {};
-}
 }
 
 void Retask::reset() { *this = Retask{}; }
@@ -54,6 +40,7 @@ void Retask::update(const Hardware &h,const Report &r,const QVariantList &record
     hw=h;
     report=r;
     history=records;
+    measured=measuredPcms(hw,records);
     if (changed) {
         layouts();
         choose(choices[0].size()>1?1:0,choices[0].size()==1 && choices[1].size()>1?1:0);
@@ -205,7 +192,7 @@ void Retask::generate()
             return c.route.jack==r.jack || (c.route.capture==input && c.route.converter>=r.converter) || !c.route.compatible(r);
         })) continue;
         const int width=qMin(!input && out.separate?1:r.width,required[input]-used[input]);
-        partial << Cable{r,used[input],width,pcmFor(hw,r),input?in.origin:out.origin};
+        partial << Cable{r,used[input],width,pcmFor(hw,hw.topology.nodes.value(r.converter),measured),input?in.origin:out.origin};
         cursor << 0;
     }
     render();
@@ -320,7 +307,7 @@ void Retask::render()
     }
     // A shared stream can stop without a change to the physical profile.
     for (auto &c : variants[current])
-        if (!c.route.jack.isEmpty()) c.pcm=pcmFor(hw,c.route);
+        if (!c.route.jack.isEmpty()) c.pcm=pcmFor(hw,hw.topology.nodes.value(c.route.converter),measured);
     QSet<QString> devices[2];
     bool unresolved[2]{}, physical=true;
     QStringList summary;
@@ -337,8 +324,8 @@ void Retask::render()
         }
         keys[d]=a.channels?digest(parts.join("|")):QString{};
         if (!a.channels) continue;
-        const QString method = devices[d].size()>1?i18n("PCMs associados"):
-            unresolved[d]?i18n("PCM a identificar"):i18n("Um PCM");
+        const QString method = unresolved[d]?i18n("PCM a identificar"):
+            devices[d].size()>1?i18n("PCMs associados"):i18n("Um PCM");
         summary << QString("%1 · %2 · %3").arg(d?i18n("Captura"):i18n("Reprodução"),a.origin,method);
     }
     const bool distributed=devices[0].size()>1 || devices[1].size()>1;
@@ -359,7 +346,9 @@ void Retask::render()
         const auto *check = findCheck(id);
         if (!check) return Validity::Unknown;
         Validity v=Validity::Pending;
-        if (check->mode==Mode::Automatic) {
+        if (id==54) {
+            v=unresolved[0] || unresolved[1]?Validity::Unknown:Validity::Verified;
+        } else if (check->mode==Mode::Automatic) {
             const auto row = report.row(id);
             if (row.isEmpty() || row.value("proof").toInt()==Unknown) v=Validity::Unknown;
             else if (row["state"].toInt()==Done && row["proof"].toInt()>=Declared) v=Validity::Verified;

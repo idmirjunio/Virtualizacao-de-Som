@@ -83,6 +83,12 @@ C.Dialog {
                     visible: !review.info.reason
                     text: i18n("Os testes usam fluxos de áudio silenciosos. A configuração da placa será mantida.")
                 }
+                Note {
+                    visible: !!review.info.mapping && !review.info.reason
+                    text: review.info.resolving ?
+                        i18n("O item 054 vai testar os PCMs candidatos um por vez. Só as etapas compatíveis com a ligação identificada serão iniciadas.") :
+                        i18n("O item 054 vai identificar os conversores testando um PCM por vez.")
+                }
                 C.CheckBox {
                     id: capture
                     objectName: "batchCapture"

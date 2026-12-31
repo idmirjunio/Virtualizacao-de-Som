@@ -238,7 +238,7 @@ QVariantMap AnalysisController::reviewProfile(int id) const
             info["impact"]=info["impact"].toString()+"\n"+i18n("Rota a conferir · %1",nodes.join(", "));
         info["indices"]=plan.value("indices",QVariantList{});
         info["widths"]=plan.value("widths",QVariantMap{});
-        if (plan.isEmpty()) info["reason"]=i18n("PCM a identificar. Confira os itens 051 e 054 antes deste ensaio.");
+        if (plan.isEmpty()) info["reason"]=i18n("Use “Testar tudo” nesta ligação para identificar os PCMs no item 054.");
     }
     return info;
 }

@@ -1,5 +1,6 @@
 #pragma once
 #include "evidence.h"
+#include "pcmmap.h"
 
 namespace Kvirt {
 enum class Validity { Unknown, Pending, Verified, Incompatible, Stale };
@@ -41,6 +42,7 @@ private:
     int direction(int id) const;
     Hardware hw;
     Report report;
+    PcmMap measured;
     QVariantList history;
     QList<Arrangement> choices[2];
     int chosen[2]{};

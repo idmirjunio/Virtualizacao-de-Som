@@ -44,7 +44,7 @@ void AnalysisController::nextStep()
 {
     const auto &plan=running->plan;
     testId=plan.stages.at(running->index);
-    auto req=testId==53 ? plan.negotiation : plan.flow;
+    auto req=testId==54 ? plan.discovery : testId==53 ? plan.negotiation : plan.flow;
     req.id=testId;
     remaining=qMax(12,plan.seconds(testId)*3+6);
     running->stepClock.start();
@@ -78,6 +78,22 @@ void AnalysisController::finishStep(const QVariantList &records)
     const bool cancelled=abortTest || state==Cancelled;
     bool proceed=saved && !cancelled && state!=Blocked;
     ++batch.index;
+    if (proceed && testId==54 && plan.resolving) {
+        // save() refreshed the same physical wiring with the newly observed PCMs.
+        const auto key=planner.scope(30);
+        auto next=planBatch(current(),history,planner,plan.negotiation.capture,plan.repeatAll,key);
+        bool allowed=!key.isEmpty() && !next.resolving && next.reason.isEmpty();
+        for (int index : next.negotiation.selected) allowed &= plan.negotiation.selected.contains(index);
+        for (int id : next.stages) allowed &= id!=54 && plan.stages.contains(id);
+        if (!allowed) {
+            proceed=false;
+            batch.details << i18n("O item 054 não identificou todos os PCMs da ligação. As etapas dependentes não foram iniciadas.");
+        } else {
+            next.stages.prepend(54);
+            next.discovery=plan.discovery;
+            plan=next;
+        }
+    }
     if (proceed && testId==53 && batch.index<plan.stages.size()) {
         plan.flow=storedFormats(current(),plan.negotiation,value);
         if (plan.flow.selected.isEmpty()) {

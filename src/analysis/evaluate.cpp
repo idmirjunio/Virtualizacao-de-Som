@@ -87,7 +87,10 @@ Report evaluate(const Hardware &h, const QVariantList &history, const QVariantMa
     add(7,i18n("Hardware %1 com interface ALSA. Monitores e nós virtuais excluídos.",h.bus),"sysfs");
     int jacks=0, converters[2]{}, widths[2]{}, ports[2]{}, usbMax[2]{};
     bool hasLocation=false, hasProperties=false;
-    QStringList pins, paths[2], shifts;
+    QStringList pins, paths[2], mappings;
+    const auto measured=measuredPcms(h,history);
+    bool mapped=false, observed=false;
+    bool missingPcm[2]{};
     QSet<QString> activeConverters[2], activeJacks;
     QMap<QString,QStringList> destinations;
     QSet<QString> ins, outs;
@@ -114,8 +117,25 @@ Report evaluate(const Hardware &h, const QVariantList &history, const QVariantMa
             widths[dir]+=w.width;
             add(8+dir,label,"HDA");
             add(11,i18n("%1 · %2 canais",label,w.width),"HDA");
-            if (w.stream>0)
-                shifts << i18n("%1 · PCM %2 · fluxo %3 · canais %4–%5",label,w.pcm.isEmpty()?"?":w.pcm,w.stream,w.offset,w.offset+w.width-1);
+            const auto pcm=pcmFor(h,w,measured);
+            const auto name=w.id+" · "+(dir?i18n("Entrada"):i18n("Saída"));
+            if (pcm.isEmpty()) {
+                mappings << name+i18n(" · PCM a identificar");
+                missingPcm[dir]=true;
+            } else {
+                mapped=true;
+                QString line=name+" · PCM "+pcm;
+                if (measured.contains(w.id) && QString::number(measured[w.id].device)==pcm) {
+                    const auto &b=measured[w.id];
+                    line+=i18n(".0 · canais %1–%2 · fluxo %3 observado no lote",b.offset+1,b.offset+b.width,b.stream);
+                    observed=true;
+                } else if (!w.pcm.isEmpty()) line+=i18n(" · declarado pelo driver");
+                else {
+                    line+=i18n(" · fluxo %1 compartilhado em uso",w.stream);
+                    observed=true;
+                }
+                mappings << line;
+            }
         }
         if (w.mixer()) {
             QStringList inputs;
@@ -196,12 +216,20 @@ Report evaluate(const Hardware &h, const QVariantList &history, const QVariantMa
         if (!listed.contains(key)) add(51,key);
         listed << key;
         add(52,p.label()+" · "+p.status);
-        if (p.advancing) add(54,p.label()+" · "+p.params.simplified(),"ALSA + HDA",Observed);
+        const auto width=preferredWidth(h,p);
+        if (width>0) mappings << i18n("%1 · %2 canais anunciados pelo PipeWire",p.label(),width);
+        if (p.advancing) mappings << p.label()+" · "+p.params.simplified();
     }
-    if (!shifts.isEmpty()) {
-        add(54,shifts.join("\n")+i18n("\nUma etiqueta isolada não comprova atividade."),"ALSA + HDA",Estimated);
+    if (missingPcm[0] || missingPcm[1]) {
         partial << 54;
+        mappings << i18n("Use “Testar tudo” com a placa livre para identificar os PCMs pendentes.");
+        if (missingPcm[1]) mappings << i18n("Para verificar as entradas, marque “Incluir testes de captura”.");
     }
+    if (!hda) {
+        partial << 54;
+        mappings << i18n("O driver não expõe conversores HDA para esta placa.");
+    }
+    add(54,mappings.join("\n"),"ALSA + HDA + PipeWire",observed?Observed:mapped?Declared:Unknown);
     add(51,h.usb.join("\n"));
     add(60,QStringList{estimate,answers[51].join("\n"),h.errors.join("\n")}.join("\n"),"ALSA + PipeWire",Estimated);
     partial << 60;

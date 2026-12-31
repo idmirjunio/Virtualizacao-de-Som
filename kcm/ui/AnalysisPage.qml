@@ -13,7 +13,10 @@ ColumnLayout {
     property string section: "summary"
     readonly property var plan: backend.retask
     readonly property bool scoped: scopeKey.length > 0 && plan.key === scopeKey
-    onScopedChanged: if (!scoped) scopeKey = ""
+    onPlanChanged: {
+        // Resolving the PCMs changes the scope key of the same selected wiring.
+        if (scopeKey && scopeKey !== plan.key) scopeKey = backend.testing && plan.key ? plan.key : ""
+    }
     readonly property bool general: view.results.length > 0 && !scoped
     Layout.minimumWidth: 0
     Layout.minimumHeight: 0

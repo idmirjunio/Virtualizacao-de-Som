@@ -46,6 +46,7 @@ struct Progress {
     bool running;
 };
 bool simultaneous(const QList<Progress> &flows, bool duplex, int minimum);
+PcmMap observedPcms(const Topology &,const Progress &);
 QStringList assignments(const Topology &topology, const QList<Progress> &flows);
 struct PcmFormat {
     int index = -1, channels = 0, rate = 0;
@@ -59,6 +60,7 @@ struct Sample {
     int channels = 0;
     int verified = 0;
     QList<PcmFormat> formats = {};
+    PcmMap bindings = {};
 };
 struct Request {
     int id = 0, rate = 48000;

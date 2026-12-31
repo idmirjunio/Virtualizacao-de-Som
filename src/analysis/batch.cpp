@@ -22,17 +22,6 @@ QString requestKey(const Hardware &h, const Request &req)
     return digest(fields.join('|'));
 }
 
-int preferredWidth(const Hardware &h, const Pcm &pcm)
-{
-    for (const auto &iface : h.session.interfaces) {
-        if (iface.capture!=pcm.capture || iface.pcm!=QString::number(pcm.device) ||
-            (!iface.subdevice.isEmpty() && iface.subdevice!=QString::number(pcm.sub))) continue;
-        if (!iface.inconsistent && iface.expected>0 && iface.expected==iface.ports.size() && iface.missing().isEmpty())
-            return iface.expected;
-    }
-    return 0;
-}
-
 bool valid(const QVariantMap &m)
 {
     return m.value("state").toInt()==Done && m.value("proof").toInt()>=Observed &&
@@ -44,6 +33,7 @@ bool batchable(int id) { return stages.contains(id) || negotiationIds.contains(i
 int coveredChecks(int id) { return id==53 ? negotiationIds.size() : 1; }
 QString stepName(int id)
 {
+    if (id==54) return i18n("054 · Identificar PCMs por conversor");
     if (id==53) return i18n("Canais, taxas e formatos");
     const auto *check = findCheck(id);
     return check ? check->name : QString{};
@@ -51,6 +41,7 @@ QString stepName(int id)
 
 int BatchPlan::seconds(int stage) const
 {
+    if (stage==54) return 2*discovery.selected.size();
     return stage==53 ? qMax(2,int(negotiation.selected.size())) : (durationMs(stage,0)+999)/1000;
 }
 int BatchPlan::count(int first) const
@@ -70,11 +61,11 @@ QVariantMap BatchPlan::preview(const QString &ticket, bool capture, bool repeat)
     QByteArray selection;
     QDataStream stream(&selection,QIODevice::WriteOnly);
     stream << ticket << negotiation.route << capture << repeat << stages << negotiation.selected
-           << negotiation.widths << flow.rate << flow.widths << flow.formats << reason << reused;
+           << negotiation.widths << discovery.selected << discovery.widths << resolving << flow.rate << flow.widths << flow.formats << reason << reused;
     const QString token=digest(QString::fromLatin1(selection.toHex()));
     return {{"token",token},{"reason",reason},{"limitation",limitation},{"active",count()},{"reused",reused},{"available",count()+reused},
             {"seconds",duration},{"captureAvailable",captureAvailable},{"excluded",excluded},{"steps",names},
-            {"targets",targets},{"scoped",!negotiation.route.isEmpty()}};
+            {"targets",targets},{"mapping",!discovery.selected.isEmpty()},{"resolving",resolving},{"scoped",!negotiation.route.isEmpty()}};
 }
 
 Request selectFormats(const Hardware &h, const Request &base, const QList<PcmFormat> &supported)
@@ -161,28 +152,43 @@ BatchPlan planBatch(const Hardware &h,const QVariantList &history,const Retask &
     else if (h.busy) plan.reason=i18n("Placa em uso. Pause os aplicativos de áudio e atualize a análise.");
     if (!plan.reason.isEmpty()) return plan;
 
+    const auto fixed=scoped?profile.defaults(53):QVariantMap{};
+    const bool wantsOutput=!scoped || view.value("outCount").toInt()>0;
+    const bool wantsInput=!scoped || view.value("inCount").toInt()>0;
+    bool discover[2]{};
     if (scoped) {
-        const auto fixed=profile.defaults(53);
+        for (const auto &c : profile.wiring())
+            if (!c.route.converter.isEmpty() && c.pcm.isEmpty()) discover[c.route.capture]=true;
+        plan.resolving=fixed.isEmpty() && (discover[0] || discover[1]);
+        plan.captureAvailable=wantsInput;
+        if (wantsInput && !capture) {
+            plan.reason=i18n("Esta ligação inclui entradas. Autorize a captura para testar o perfil completo.");
+            return plan;
+        }
+    } else {
+        const auto measured=measuredPcms(h,history);
+        for (const auto &r : h.solution.routes) {
+            const auto &w=h.topology.nodes.value(r.converter);
+            if (w.pcm.isEmpty() && (repeat || !measured.contains(w.id))) discover[r.capture]=true;
+        }
+    }
+
+    if (scoped && !plan.resolving) {
         for (auto entry : fixed.value("indices").toList()) {
             const int i=entry.toInt();
             base.selected << i;
             base.widths[i]=fixed.value("widths").toMap().value(QString::number(i)).toInt();
-            if (h.pcms.at(i).capture) plan.captureAvailable=true;
         }
         if (!profile.accepts(53,base.selected,base.widths,{})) {
             plan.reason=i18n("Identifique os PCMs desta ligação antes de testar.");
             return plan;
         }
         base.wiring=profile.paths(53);
-        if (plan.captureAvailable && !capture) {
-            plan.reason=i18n("Esta ligação inclui entradas. Autorize a captura para testar o perfil completo.");
-            return plan;
-        }
     } else {
         for (int i=0;i<h.pcms.size();++i) {
             const auto &p=h.pcms[i];
-            if (p.sub!=0) continue;
-            const int width=preferredWidth(h,p);
+            if (p.sub!=0 || !(p.capture?wantsInput:wantsOutput)) continue;
+            int width=preferredWidth(h,p);
             if (h.session.locked && !width) {
                 plan.excluded << i18n("%1 · fora do mapa Pro Áudio disponível.",p.label());
                 continue;
@@ -190,6 +196,13 @@ BatchPlan planBatch(const Hardware &h,const QVariantList &history,const Retask &
             if (p.capture) {
                 plan.captureAvailable=true;
                 if (!capture) continue;
+            }
+            // Without a published interface, a stereo-only probe can miss a shared DAC.
+            if (!width && discover[p.capture]) {
+                for (const auto &w : h.topology.nodes)
+                    if (!w.digital && w.type==(p.capture?"Audio Input":"Audio Output") &&
+                        (w.pcm.isEmpty() || w.pcm==QString::number(p.device))) width+=w.width;
+                width=qMin(width,probeBudget);
             }
             base.selected << i;
             base.widths[i]=width ? width : 2;
@@ -211,6 +224,31 @@ BatchPlan planBatch(const Hardware &h,const QVariantList &history,const Retask &
     if (!plan.reason.isEmpty()) return plan;
     plan.reason=probeLimit(h,base);
     if (!plan.reason.isEmpty()) return plan;
+
+    // In an unresolved profile these are candidates, not an inferred assignment.
+    auto &scan=plan.discovery;
+    scan.id=54;
+    scan.batch=true;
+    for (int index : base.selected) {
+        const auto &pcm=h.pcms[index];
+        if (!discover[pcm.capture] || (scoped && !plan.resolving)) continue;
+        scan.selected << index;
+        scan.capture |= pcm.capture;
+        scan.widths[index]=base.widths[index];
+    }
+    if (!scan.selected.isEmpty()) plan.stages << 54;
+    if (plan.resolving) {
+        if (scan.selected.isEmpty()) {
+            plan.reason=i18n("Nenhum PCM disponível para a identificação do item 054.");
+            return plan;
+        }
+        plan.repeatAll=repeat;
+        plan.stages << 53;
+        if (output && base.capture) plan.stages << 50;
+        if (base.selected.size()>1) plan.stages << 55 << 59;
+        plan.stages << 88;
+        return plan;
+    }
 
     // Reuse only the latest result for this exact group of endpoints and route.
     const auto latest = [&](int id,const QString &key) -> QVariantMap {

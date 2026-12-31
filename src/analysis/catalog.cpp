@@ -170,7 +170,7 @@ const QList<Check> &catalog()
         {53, 7, Mode::Authorized, 4, i18n("Canais aceitos por PCM"),
          i18n("Consultar restrições e negociar larguras no dispositivo físico. Registrar formato e taxa de cada combinação aceita.")},
         {54, 7, Mode::Automatic, 2, i18n("Correspondência PCM e conversor"),
-         i18n("Associar interface, direção, PCM, subdispositivo, fluxo, intervalo de canais e conversor quando houver evidência.")},
+         i18n("Mostra as associações declaradas e as verificadas em lote. A quantidade de canais anunciada pelo PipeWire orienta o teste de cada PCM.")},
         {55, 7, Mode::Authorized, 4, i18n("PCMs concorrentes"),
          i18n("Manter PCMs abertos juntos e conferir avanço das posições. Distinguir ocupado, falha de permissão e incompatibilidade.")},
         {56, 7, Mode::Authorized, 4, i18n("Taxas de amostragem"),
