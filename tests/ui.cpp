@@ -1,3 +1,4 @@
+#include "verification/answers.h"
 #include <KPluginFactory>
 #include <KQuickConfigModule>
 #include <QApplication>
@@ -201,14 +202,47 @@ int main(int argc, char **argv)
             auto dialog = ui->findChild<QObject *>("verification");
             CHECK(dialog && dialog->property("visible").toBool() && dialog->property("writing").toBool());
             CHECK(dialogInfo(dialog)["id"].toInt()==15);
-            auto response=visible("verificationResponse"), submit=visible("verificationSubmit");
-            CHECK(response && submit && !submit->isEnabled());
+            auto selectChoice=[&](const char *name,int index) {
+                auto box=visible(name);
+                return box && !box->property("editable").toBool()
+                    && QMetaObject::invokeMethod(box,"activated",Q_ARG(int,index))
+                    && box->property("currentIndex").toInt()==index;
+            };
+            auto submit=visible("verificationSubmit");
+            CHECK(submit && !submit->isEnabled());
+            CHECK(selectChoice("answerChoice0",2) && submit->isEnabled());
             snapshot("count-015-");
-            CHECK(response->setProperty("text","3") && submit->isEnabled());
-            CHECK(response->setProperty("text","0") && !submit->isEnabled());
-            CHECK(response->setProperty("text","257") && !submit->isEnabled());
-            CHECK(QMetaObject::invokeMethod(dialog,"close"));
+            CHECK(QMetaObject::invokeMethod(submit,"click"));
             CHECK(QTest::qWaitFor([&]{return !dialog->property("visible").toBool();},1000));
+            CHECK(analysis->property("metrics").toList().first().toMap()["confirmed"].toString()=="3");
+            // Simulate the end of each probe without playing audio or opening an input.
+            for (int id : {43,82,49,84,87,43}) {
+                const auto form=Kvirt::answerForm(id,{{"channels",2}}).view();
+                CHECK(QMetaObject::invokeMethod(analysis,"ask",Q_ARG(int,id),Q_ARG(QString,QString("fixture")),Q_ARG(QVariantMap,form)));
+                CHECK(dialog->property("visible").toBool() && !submit->isEnabled());
+                if (id==43 || id==82 || id==87) {
+                    auto first=visible("answerOption0_1");
+                    CHECK(first && QMetaObject::invokeMethod(first,"click"));
+                    if (id!=87) {
+                        CHECK(!submit->isEnabled());
+                        auto second=visible("answerOption1_0");
+                        CHECK(second && QMetaObject::invokeMethod(second,"click"));
+                        CHECK(first->property("checked").toBool());
+                    }
+                } else {
+                    CHECK(selectChoice("answerChoice0",0) && !submit->isEnabled());
+                    CHECK(selectChoice("answerChoice1",1));
+                }
+                CHECK(submit->isEnabled());
+                if (id==49 || id==82) {
+                    auto map=visible("mapContacts");
+                    CHECK(map && QMetaObject::invokeMethod(map,"click") && !submit->isEnabled());
+                    CHECK(selectChoice("contactChoice0",0) && !submit->isEnabled());
+                    CHECK(selectChoice("contactChoice1",1) && submit->isEnabled());
+                } else CHECK(!visible("mapContacts"));
+                if (id==82 || id==49 || id==84) snapshot("choices-"+QString::number(id)+"-");
+                CHECK(QMetaObject::invokeMethod(dialog,"close"));
+            }
             for (int id : {17,18,20,90,91}) {
                 CHECK(manual->setProperty("text",QString::number(id).rightJustified(3,'0')));
                 CHECK(QTest::qWaitFor([&]{return list->property("count").toInt()==0;},1000));

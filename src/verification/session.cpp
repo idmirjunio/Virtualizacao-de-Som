@@ -154,10 +154,20 @@ QVariantList runSession(Hardware h, Request req, std::atomic_bool &stop, QList<P
     if (audio) {
         for (int id : QList<int>{53,56,57,58}.contains(req.id)?QList<int>{53,56,57,58}:QList<int>{req.id}) {
             record(id,sample.state,sample.details,sample.state==Done || !sample.expected.isEmpty()?Observed:Unknown);
-            if (!sample.expected.isEmpty() || sample.verified>0) {
+            if (sample.state==Partial && check->mode==Mode::Guided) {
                 auto m = result.last().toMap();
-                m["expected"] = sample.expected;
-                m["channels"] = sample.channels;
+                if (!sample.expected.isEmpty()) m["expected"] = sample.expected;
+                int inputs=0;
+                for (int index : req.selected)
+                    if (live.pcms[index].capture) inputs+=req.widths.value(index,2);
+                m["channels"] = needsCapture(id)?inputs:sample.channels;
+                if (id==83 && sample.expected.size()>sample.channels) {
+                    QStringList slotsByJack;
+                    for (const auto &c : req.wiring)
+                        for (int i=0;i<c.count;++i)
+                            slotsByJack << c.route.jack+" · "+(c.count==2?(i?i18n("Direita"):i18n("Esquerda")):i18n("Canal %1",i+1));
+                    m["slotsByJack"]=slotsByJack;
+                }
                 m["verified"] = sample.verified;
                 m["targets"] = req.nodes;
                 result.last() = m;

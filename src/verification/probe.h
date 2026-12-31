@@ -19,6 +19,7 @@ struct Beeps {
     bool operator==(const Beeps &) const = default;
 };
 bool hasBeeps(int id);
+bool isolatedBeeps(int id);
 int durationMs(int id,int outputs,Beeps beeps={});
 QString beepProblem(int id,int outputs,Beeps beeps);
 
@@ -53,7 +54,8 @@ struct PcmFormat {
 };
 struct Sample {
     State state = Failed;
-    QString details, expected = {};
+    QString details;
+    QVariantList expected = {};
     int channels = 0;
     int verified = 0;
     QList<PcmFormat> formats = {};

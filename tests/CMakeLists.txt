@@ -8,7 +8,7 @@ target_compile_definitions(kvirt-policy PRIVATE QT_NO_KEYWORDS WP_HEADERS=$<BOOL
 target_link_libraries(kvirt-policy PRIVATE kvirt ${WP_LIB} PkgConfig::GIO)
 add_test(NAME politica-wireplumber COMMAND kvirt-policy)
 add_executable(kvirt-ui ui.cpp)
-target_link_libraries(kvirt-ui PRIVATE Qt6::Test Qt6::Quick Qt6::Widgets KF6::KCMUtilsQuick KF6::CoreAddons)
+target_link_libraries(kvirt-ui PRIVATE kvirt-analysis Qt6::Test Qt6::Quick Qt6::Widgets KF6::KCMUtilsQuick KF6::CoreAddons)
 add_dependencies(kvirt-ui kcm_virtualizacao)
 add_test(NAME formulario COMMAND kvirt-ui $<TARGET_FILE:kcm_virtualizacao>)
 set_tests_properties(formulario PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_QUICK_BACKEND=software")

@@ -13,13 +13,14 @@ C.Dialog {
     readonly property bool negotiate: [53,56,57,58].includes(info.id)
     readonly property bool capturing: !!info.capture || (!!info.optionalCapture &&
         info.pcms.some(p => p.capture && selected.includes(p.index)))
+    property var form: null
     property bool responding: false
     readonly property int outputChannels: (info.pcms || []).reduce((sum, p) =>
         sum + (!p.capture && selected.includes(p.index) ? (widths[p.index] || 2) : 0), 0)
     readonly property int inputChannels: (info.pcms || []).reduce((sum, p) =>
         sum + (p.capture && selected.includes(p.index) ? (widths[p.index] || 2) : 0), 0)
     readonly property bool overLimit: Math.max(outputChannels, inputChannels) > (info.probeBudget || 0)
-    readonly property bool writing: responding || !!info.manual
+    readonly property bool writing: form !== null
     readonly property bool listening: !writing && !!info.beeps
     readonly property int levelDb: listening ? Math.round(volume.value) : -40
     readonly property int plays: listening && repeatBeeps.checked ? beepPlays.value : 1
@@ -27,31 +28,30 @@ C.Dialog {
     readonly property var beepPlan: listening ?
         kcm.analysis.beepPreview(info.id, outputChannels, levelDb, plays, pauseSeconds) : ({})
     function begin(id) { openReview(id, false) }
-    function openReview(id, scoped) {
+    function openReview(id, scoped) { showReview(id, scoped, null, "") }
+    function showReview(id, scoped, replyForm, token) {
         const data = scoped ? kcm.analysis.reviewProfile(id) : kcm.analysis.review(id)
         if (!data.id) return
+        form = null
+        responding = !!replyForm
+        if (responding) data.token = token
         info = data
         selected = Array.from(data.indices || [])
         targets = data.scoped ? Array.from(data.nodes || []) : []
         widths = data.widths || ({})
         rate.currentIndex = 1
-        contacts.clear()
         consent.checked = false
         authorize.checked = false
-        response.clear()
         volume.value = -40
         repeatBeeps.checked = false
         beepPlays.value = 3
         beepPause.value = 2
-        responding = false
+        form = replyForm || (data.manual ? data.form : null)
         body.contentItem.contentY = 0
         open()
     }
-    function respond(id, token) {
-        begin(id)
-        responding = true
-        info.token = token
-        response.forceActiveFocus()
+    function respond(id, token, replyForm) {
+        showReview(id, false, replyForm, token)
     }
     modal: true
     anchors.centerIn: parent
@@ -73,12 +73,8 @@ C.Dialog {
             id: fields
             width: body.availableWidth
             Note { text: kcm.analysis.cards[kcm.analysis.index] || ""; font.bold: true }
-            Note { text: dialog.info.criterion || "" }
+            Note { text: dialog.responding ? "" : dialog.info.criterion || "" }
             Note { text: dialog.info.pins ? i18n("Conectores declarados pela placa") + "\n" + dialog.info.pins : "" }
-            Note {
-                text: dialog.responding && dialog.info.id === 83 ?
-                    i18n("Informe a contagem em cada jack, da esquerda para a direita, incluindo as cópias.") : ""
-            }
             Note { text: dialog.responding ? "" : dialog.info.impact || "" }
             Note { text: dialog.responding ? "" : dialog.info.reason || ""; font.bold: true }
             BeepVolume {
@@ -122,8 +118,7 @@ C.Dialog {
                 color: dialog.beepPlan.reason ? Kirigami.Theme.negativeTextColor : Kirigami.Theme.textColor
             }
             Note {
-                text: dialog.plays > 1 || (dialog.responding && dialog.info.beeps) ?
-                    i18n("Considere apenas uma sequência na resposta. A ordem dos bipes é a mesma em todas as repetições.") : ""
+                text: dialog.plays > 1 ? i18n("Considere apenas uma sequência na resposta. A ordem dos bipes é a mesma em todas as repetições.") : ""
             }
             Note {
                 text: dialog.writing || !dialog.info.pcm ? "" : dialog.overLimit ?
@@ -193,34 +188,13 @@ C.Dialog {
                 visible: !dialog.writing
                 text: i18n("Autorizo este ensaio temporário")
             }
-            Note {
-                text: !dialog.writing ? "" : dialog.info.id === 15 ? i18n("Quantos conectores físicos você conferiu?") :
-                    [42,49,81,85].includes(dialog.info.id) ? i18n("Informe as frequências em Hz que você aplicou, separadas por vírgulas.") :
-                    dialog.info.capture ? i18n("Descreva a fonte, o equipamento e a observação.") :
-                    [21,43,79,80,82].includes(dialog.info.id) ?
-                        i18n("Informe os números dos canais na ordem ouvida, separados por vírgulas. No estéreo, 1 é esquerda e 2 é direita. Você também pode indicar mistura, silêncio ou dúvida.") :
-                        i18n("Informe a quantidade de bipes de cada canal, em ordem, separada por vírgulas. Anote também desvios e dúvidas.")
-            }
-            C.TextField {
-                id: contacts
+            Loader {
+                id: answers
                 Layout.fillWidth: true
-                visible: dialog.responding && [82,81,49].includes(dialog.info.id)
-                placeholderText: i18n("Contatos conferidos por canal, separados por vírgulas (opcional)")
-                Accessible.name: placeholderText
-                maximumLength: 1024
-            }
-            C.TextField {
-                id: response
-                objectName: "verificationResponse"
-                Layout.fillWidth: true
-                visible: dialog.writing
-                IntValidator { id: connectorCount; bottom: 1; top: 256; locale: "C" }
-                validator: dialog.info.id === 15 ? connectorCount : null
-                inputMethodHints: dialog.info.id === 15 ? Qt.ImhDigitsOnly : Qt.ImhNone
-                placeholderText: dialog.info.id === 15 ? i18n("Quantidade de 1 a 256") : ""
-                Accessible.name: dialog.info.id === 15 ? i18n("Quantidade de conectores físicos") : i18n("Observação")
-                maximumLength: 1000
-                onAccepted: if (submit.enabled) submit.click()
+                Layout.minimumWidth: 0
+                active: dialog.writing
+                visible: active
+                sourceComponent: AnswerChoices { form: dialog.form }
             }
         }
     }
@@ -229,12 +203,12 @@ C.Dialog {
             id: submit
             objectName: "verificationSubmit"
             text: dialog.writing ? i18n("Registrar") : i18n("Iniciar")
-            enabled: dialog.writing ? response.acceptableInput && response.text.trim().length > 0 :
+            enabled: dialog.writing ? !!answers.item?.complete :
                 !dialog.info.reason && !dialog.beepPlan.reason && !dialog.overLimit && !kcm.analysis.refreshing && authorize.checked &&
                 (!consent.visible || consent.checked) && (!dialog.info.pcm || dialog.selected.length > 0) &&
                 (!dialog.info.nodes?.length || dialog.targets.length > 0)
             onClicked: {
-                if (dialog.writing) kcm.analysis.answer(dialog.info.id, dialog.info.token, response.text, false, contacts.text)
+                if (dialog.writing) kcm.analysis.answer(dialog.info.id, dialog.info.token, answers.item.choices, false, answers.item.contacts)
                 else kcm.analysis.start(dialog.info.id, dialog.info.token, dialog.selected, dialog.targets,
                                         dialog.widths, Number(rate.currentText), consent.checked,
                                         dialog.levelDb, dialog.plays, dialog.pauseSeconds)
@@ -244,7 +218,7 @@ C.Dialog {
         C.Button {
             text: i18n("Pular")
             onClicked: {
-                kcm.analysis.answer(dialog.info.id, dialog.info.token, "", true)
+                kcm.analysis.answer(dialog.info.id, dialog.info.token, [], true)
                 dialog.close()
             }
         }

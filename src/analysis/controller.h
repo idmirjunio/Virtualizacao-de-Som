@@ -80,7 +80,7 @@ public:
     Q_INVOKABLE QVariantMap review(int id) const;
     Q_INVOKABLE void start(int id,QString token,QVariantList selected,QStringList nodes,QVariantMap widths,int rate,bool consent,
                            int levelDb=-40,int plays=1,int pauseSeconds=2);
-    Q_INVOKABLE void answer(int id,QString token,QString text,bool skip,QString contacts = {});
+    Q_INVOKABLE void answer(int id,QString token,QVariantList choices,bool skip,QVariantList contacts = {});
     Q_INVOKABLE void stop();
     Q_INVOKABLE void exportFile(QUrl file,bool json);
     Q_INVOKABLE void clear();
@@ -89,7 +89,7 @@ Q_SIGNALS:
     void beepLevelChanged();
     void retaskChanged();
     void refreshGraph();
-    void ask(int id,QString token);
+    void ask(int id,QString token,QVariantMap form);
 private:
     QString ticket(int id,bool scoped=false) const;
     void invalidate();

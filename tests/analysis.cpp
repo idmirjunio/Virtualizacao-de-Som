@@ -1,3 +1,4 @@
+#include "verification/answers.h"
 #include "analysis/controller.h"
 #include "verification/restore.h"
 #include <QTest>
@@ -321,6 +322,77 @@ private Q_SLOTS:
         QVERIFY(meter.delay(1,0)<0);
         QVERIFY(quiet.delay(0,0)<0);
         QVERIFY(meter.describe(0).contains("dB RMS"));
+    }
+    void guidedChoices()
+    {
+        for (auto &check : catalog()) {
+            if (check.mode!=Mode::Guided) continue;
+            const auto form=answerForm(check.id,{{"channels",2}});
+            QVERIFY2(!form.rows.isEmpty(),qPrintable(check.name));
+            QVERIFY(!form.options.isEmpty());
+            QCOMPARE(form.values.size(),form.options.size());
+            QVERIFY(!form.values.contains(0));
+            QVERIFY(!form.view().contains("expected"));
+        }
+        const auto h=reference();
+        const auto run=[&](int id,QVariantList expected,int verified) {
+            auto m=observation(h,id,Partial,Observed,"ALSA","measurement","test");
+            m["channels"]=2;
+            m["verified"]=verified;
+            m["expected"]=expected;
+            return m;
+        };
+        QString notice;
+        for (const QVariantList &choices : QList<QVariantList>{{2,1},{-1,2},{-2,1},{1,-3},{1,1}}) {
+            auto m=run(43,{1,2},0);
+            QVERIFY(answerForm(43,m).record(m,choices,{},notice));
+            QCOMPARE(m["state"].toInt(),int(Partial));
+            QCOMPARE(m["proof"].toInt(),int(Observed));
+            QVERIFY(!m.contains("expected"));
+            if (choices==QVariantList({2,1})) QVERIFY(notice.contains("ordem inversa"));
+        }
+        auto multi=run(82,{5,2,3,4,1,6},0);
+        multi["channels"]=6;
+        const auto surround=answerForm(82,multi);
+        QCOMPARE(surround.rows.size(),6);
+        QVERIFY(!surround.radio);
+        QVERIFY(!surround.record(multi,{5,2,3,4,1,7},{},notice));
+        QVERIFY(surround.record(multi,{5,2,3,4,1,6},{},notice));
+        QCOMPARE(multi["state"].toInt(),int(Done));
+        auto m=run(82,{2,1},0);
+        const auto stereo=answerForm(82,m);
+        QVERIFY(!stereo.record(m,{"2",1},{},notice));
+        QVERIFY(!stereo.record(m,{2,1},{0},notice));
+        QVERIFY(!stereo.record(m,{2,1},{0,20},notice));
+        QVERIFY(stereo.record(m,{2,1},{0,1},notice));
+        QCOMPARE(m["proof"].toInt(),int(Physical));
+        QCOMPARE(m["contacts"].toStringList(),stereo.contacts.mid(0,2));
+        QCOMPARE(m["choices"].toList(),QVariantList({2,1}));
+        const auto json=evaluate(h,{m},{}).serialize(h,true);
+        QVERIFY(!json.contains("choices") && !json.contains("contacts"));
+        m=run(49,{400,1100},2);
+        const auto tones=answerForm(49,m);
+        QVERIFY(!tones.record(m,{400,1200},{},notice));
+        QVERIFY(tones.record(m,{400,1100},{0,1},notice));
+        QCOMPARE(m["proof"].toInt(),int(Physical));
+        QCOMPARE(m["count"].toInt(),2);
+        for (int id : {29,42,49,81,85,87,89}) {
+            m=run(id,{},0);
+            const auto form=answerForm(id,m);
+            QVERIFY(form.record(m,QVariantList(form.rows.size(),form.values.first()),{},notice));
+            QCOMPARE(m["state"].toInt(),int(Partial));
+            QVERIFY(!m.contains("count"));
+        }
+        m=run(83,{2,1,2,1},2);
+        m["slotsByJack"]=QStringList{"a L","a R","b L","b R"};
+        const auto mirrors=answerForm(83,m);
+        QCOMPARE(mirrors.rows.size(),4);
+        QVERIFY(!mirrors.record(m,{2,1},{},notice));
+        QVERIFY(mirrors.record(m,{2,1,2,1},{},notice));
+        QCOMPARE(m["state"].toInt(),int(Done));
+        m=run(41,{1,2},0);
+        QVERIFY(answerForm(41,m).record(m,{1,2},{},notice));
+        QCOMPARE(m["state"].toInt(),int(Partial));
     }
     void passive()
     {

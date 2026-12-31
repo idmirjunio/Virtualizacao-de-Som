@@ -85,6 +85,6 @@ KCM.AbstractKCM {
     }
     Connections {
         target: kcm.analysis
-        function onAsk(id, token) { verification.respond(id, token) }
+        function onAsk(id, token, form) { verification.respond(id, token, form) }
     }
 }

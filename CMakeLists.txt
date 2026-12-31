@@ -27,7 +27,7 @@ target_compile_definitions(kvirt PRIVATE QT_NO_KEYWORDS WP_HEADERS=$<BOOL:${WP_F
 find_package(ALSA REQUIRED)
 add_library(kvirt-analysis STATIC src/analysis/catalog.cpp src/analysis/batch.cpp src/analysis/topology.cpp src/analysis/inventory.cpp
     src/analysis/controller.cpp src/analysis/batchcontroller.cpp src/analysis/retask.cpp src/analysis/evidence.cpp src/analysis/evaluate.cpp src/verification/restore.cpp
-    src/verification/signal.cpp src/verification/probe.cpp src/verification/session.cpp)
+    src/verification/answers.cpp src/verification/signal.cpp src/verification/probe.cpp src/verification/session.cpp)
 target_link_libraries(kvirt-analysis PUBLIC kvirt Qt6::Concurrent KF6::I18n PRIVATE ALSA::ALSA)
 target_compile_definitions(kvirt-analysis PRIVATE TRANSLATION_DOMAIN="kcm_virtualizacao")
 option(KVIRT_HDA_HELPER "Compilar o auxiliar experimental de ensaios HDA" OFF)

@@ -34,12 +34,12 @@ double PcmBlock::get(int index) const
     for (int b=0;b<stride;++b) encoded|=quint32(quint8(start[b]))<<(8*b);
     return qint16(encoded>>shift)/32768.0;
 }
-namespace {
-constexpr int leadMs=200, tailMs=500, pulseMs=110, isolatedMs=300, countedMs=180;
 bool isolatedBeeps(int id)
 {
     return id==21 || id==43 || id==79 || id==80 || id==82;
 }
+namespace {
+constexpr int leadMs=200, tailMs=500, pulseMs=110, isolatedMs=300, countedMs=180;
 int sequenceMs(int id,int outputs)
 {
     return (outputs-1)*(isolatedBeeps(id)?isolatedMs:countedMs)+pulseMs;
@@ -459,11 +459,11 @@ Sample probe(const Hardware &h, const Request &req, std::atomic_bool &stop)
     const bool loopback = req.id==87 || req.id==89;
     const bool isolated = isolatedBeeps(req.id) || loopback;
     QList<int> order;
-    QStringList expected;
+    QVariantList expected;
     if (guided) {
         for (int i=0;i<outputs;++i) order << i;
         std::shuffle(order.begin(),order.end(),*QRandomGenerator::global());
-        for (int i=0;i<outputs;++i) expected << QString::number(1+(isolated?order[i]:order.indexOf(i)));
+        for (int i=0;i<outputs;++i) expected << (1+(isolated?order[i]:order.indexOf(i)));
     }
     QList<int> pattern(order.size());
     for (int i=0;i<order.size();++i) pattern[order[i]]=i;
@@ -517,7 +517,8 @@ Sample probe(const Hardware &h, const Request &req, std::atomic_bool &stop)
         }
         if (idle) QThread::msleep(1);
     }
-    QStringList frequencies;
+    QVariantList frequencies;
+    QSet<int> distinctTones;
     int inputs = 0;
     for (int i=0;i<progress.size();++i) {
         auto &p = progress[i];
@@ -530,7 +531,7 @@ Sample probe(const Hardware &h, const Request &req, std::atomic_bool &stop)
             for (int c=0;c<s.channels;++c) {
                 const auto &meter = s.meters[c];
                 details << i18n("Canal %1 · pico %2 · RMS %3",c+1,meter.peak,meter.rms());
-                if (meter.frequency()) frequencies << QString::number(meter.frequency());
+                if (const int hz=meter.frequency()) { frequencies << hz; distinctTones << hz; }
                 if (loopback) {
                     const auto &path = s.returns[c];
                     details << path.describe(c);
@@ -552,7 +553,7 @@ Sample probe(const Hardware &h, const Request &req, std::atomic_bool &stop)
     details << i18n("%1 ms sem xrun detectado.",duration);
     int verified = routeCount(t,progress,req.nodes,req.id);
     if (req.id==83 && req.wiring.size()>=2) {
-        QStringList byJack;
+        QVariantList byJack;
         for (auto &c : req.wiring) {
             if (c.first<0 || c.count<1 || c.first+c.count>outputs) return {Partial,details.join("\n")};
             for (int ch=0;ch<c.count;++ch) byJack << expected[c.first+ch];
@@ -560,12 +561,12 @@ Sample probe(const Hardware &h, const Request &req, std::atomic_bool &stop)
         if (byJack.size()>outputs) { expected=byJack; verified=outputs; }
     }
     if (QList<int>{42,49,81,85}.contains(req.id)) {
-        if (frequencies.size()==inputs && !frequencies.removeDuplicates() && (inputs>1 || req.id==81)) {
+        if (distinctTones.size()==inputs && (inputs>1 || req.id==81)) {
             expected = frequencies;
             if (req.id!=42 || observed.size()==inputs) verified = inputs;
         } else details << i18n("Sinais ausentes, repetidos ou sem frequência dominante.");
     }
     if (loopback || req.id==59) return {Partial,details.join("\n")};
-    return {guided?Partial:Done,details.join("\n"),expected.join(","),outputs,verified,std::move(formats)};
+    return {guided?Partial:Done,details.join("\n"),expected,outputs,verified,std::move(formats)};
 }
 }

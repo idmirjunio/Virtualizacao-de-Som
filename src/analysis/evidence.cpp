@@ -101,7 +101,7 @@ QByteArray Report::serialize(const Hardware &h, bool json) const
         // Free text can contain names, serial numbers and private paths.
         if (m.value("manual").toBool())
             m["answer"] = m.value("measurement").toString()+" "+i18n("Resposta pessoal omitida");
-        for (auto key : {"config","session","manual","codecs","measurement","expected","targets","board","route","contacts",
+        for (auto key : {"config","session","manual","codecs","measurement","expected","choices","slotsByJack","targets","board","route","contacts",
                          "pcmSelection","batchKey","manualAvailable","batchable","interactive"}) m.remove(key);
         for (auto key : {"answer","profile","source","condition"}) m[key] = redact(m.value(key).toString());
         clean << m;

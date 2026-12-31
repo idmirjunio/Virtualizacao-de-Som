@@ -311,15 +311,15 @@ private Q_SLOTS:
             QVERIFY(c.review(id).isEmpty());
             QVERIFY(c.reviewProfile(id).isEmpty());
             c.start(id,token,{0},{},{},48000,false);
-            c.answer(id,token,"manual",false);
+            c.answer(id,token,{1},false);
             c.answer(id,token,{},true);
             QVERIFY(!c.testing());
         }
         QCOMPARE(c.review(96)["id"].toInt(),96);
         QCOMPARE(c.review(99)["id"].toInt(),99);
-        for (const auto &invalid : {"0","-1","257","texto"}) c.answer(15,token,invalid,false);
+        for (const auto &invalid : QVariantList{0,-1,257,"3",1.5}) c.answer(15,token,{invalid},false);
         QCOMPARE(EvidenceStore(h).history.size(),1);
-        c.answer(15,token,"3",false);
+        c.answer(15,token,{3},false);
         c.refresh();
         QTRY_VERIFY(!c.reading());
         const auto saved=EvidenceStore(h).history;
@@ -328,9 +328,44 @@ private Q_SLOTS:
         QCOMPARE(saved.last().toMap()["id"].toInt(),15);
         QCOMPARE(saved.last().toMap()["proof"].toInt(),int(Physical));
         QCOMPARE(c.metrics().first().toMap()["confirmed"].toString(),"3");
-        c.answer(15,c.review(15)["token"].toString(),"2",false);
+        c.answer(15,c.review(15)["token"].toString(),{2},false);
         QCOMPARE(c.metrics().first().toMap()["confirmed"].toString(),"2");
         QVERIFY(f.calls.isEmpty() && questions.isEmpty());
+    }
+    void structuredAnswer() {
+        Fixture f;
+        f.prepare();
+        AnalysisController c(AlsaInventory(f.files.path()),[](Hardware h,Request req,std::atomic_bool &,QList<PcmFormat> *) {
+            auto m=observation(h,req.id,Partial,Observed,"ALSA","sample","session");
+            m["channels"]=2;
+            m["expected"]=QVariantList{2,1};
+            return QVariantList{m};
+        });
+        QSignalSpy ask(&c,&AnalysisController::ask);
+        c.activate(true);
+        QTRY_VERIFY(!c.reading());
+        const auto info=c.review(43);
+        const auto output=info["pcms"].toList().first().toMap()["index"];
+        c.start(43,info["token"].toString(),{output},{},{},48000,false);
+        QTRY_VERIFY(ask.size()==1 && !c.reading());
+        const auto args=ask.takeFirst();
+        const auto token=args[1].toString();
+        const auto form=args[2].toMap();
+        QCOMPARE(form["rows"].toStringList().size(),2);
+        QVERIFY(!form.contains("expected"));
+        const auto row=[&] { for (const auto &item : c.checks())
+            if (item.toMap()["id"].toInt()==43) return item.toMap();
+            return QVariantMap{}; };
+        QVERIFY(!row().contains("expected"));
+        c.answer(43,token,{2},false);
+        c.answer(43,token,{2,3},false);
+        c.answer(43,token,{2,1},false,{0,1});
+        QCOMPARE(row()["state"].toInt(),int(Partial));
+        c.answer(43,token,{2,1},false);
+        QCOMPARE(row()["state"].toInt(),int(Done));
+        QCOMPARE(row()["proof"].toInt(),int(Physical));
+        c.answer(43,token,{1,2},false);
+        QCOMPARE(row()["choices"].toList(),QVariantList({2,1}));
     }
     void plugCheck() {
         const QStringList empty{"Front Jack #0 = 0","Rear Jack = 0"};

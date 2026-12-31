@@ -47,7 +47,11 @@ O lote cobre até nove itens em seis etapas. Uma única negociação verifica ca
 
 Em **Verificações manuais**, escolha uma etapa por vez para escuta, conferência de conectores ou alterações temporárias de hardware. Use volume baixo. O lote não inicia verificações guiadas nem aciona o auxiliar HDA. **Aplicar** continua exclusivo do cadastro.
 
-No **015**, confira os conectores analógicos físicos e informe a quantidade de 1 a 256. Essa contagem alimenta a coluna **Confirmado** do item **100**. Use **Pular** se não puder conferir.
+No **015**, confira os conectores analógicos físicos e selecione a quantidade de 1 a 256. Essa contagem alimenta a coluna **Confirmado** do item **100**. Use **Pular** se não puder conferir.
+
+As 21 verificações guiadas usam opções sem resposta pré-selecionada. Em testes de ordem, marque onde ouviu cada bipe. No estéreo, escolha **Esquerda**, **Direita**, **Ambos os lados**, **Silêncio** ou **Não sei**. Quando os canais tocam juntos, selecione a quantidade de bipes por saída. Nos testes com tons externos, selecione a frequência aplicada a cada entrada. Os itens **049**, **081** e **082** também permitem identificar os contatos físicos por canal.
+
+O sistema compara as escolhas com a sequência emitida ou a frequência medida e mostra o resultado por canal após o registro. Uma dúvida ou divergência mantém a análise parcial. Nos itens **029**, **087** e **089**, as opções documentam a fonte ou a ligação usada. Elas sozinhas não confirmam a medição.
 
 Em **Ver detalhes**, três leituras dos conectores são automáticas.
 

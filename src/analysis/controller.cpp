@@ -1,4 +1,5 @@
 #include "controller.h"
+#include "verification/answers.h"
 #include "verification/restore.h"
 #include <KLocalizedString>
 #include <QFile>
@@ -273,8 +274,11 @@ QVariantMap AnalysisController::review(int id) const
         i18n("Inclui 095, 096, 098 e 099. Polkit · até 12 s. Retire fontes externas. Os pinos selecionados serão alterados e restaurados."));
     if (id==87 || id==89)
         impact << i18n("Conecte saídas de linha a entradas de linha correspondentes 1:1, sem monitoramento. Use volume baixo e larguras iguais. Duas séries de pulsos a −40 dBFS.");
-    else if (hasBeeps(id))
+    else if (hasBeeps(id)) {
         impact << i18n("Comece com o volume baixo. O ajuste vale só para os bipes deste teste e mantém o volume do sistema.");
+        impact << (isolatedBeeps(id) ? i18n("Ouça a sequência e marque onde ouviu cada bipe.") :
+            i18n("Conte os bipes de cada saída durante uma sequência."));
+    }
     else if (pcm && check->mode==Mode::Guided)
         impact << i18n("A captura usa o sinal que chega à entrada. Este teste não emite bipes.");
     else if (pcm) impact << i18n("Até 6 s · fluxo de silêncio ou negociação sem reprodução.");
@@ -282,10 +286,10 @@ QVariantMap AnalysisController::review(int id) const
     if (id==30 || id==96 || id==28) impact << i18n("Direção temporária de saída nos pinos escolhidos.");
     if (id==29) impact << i18n("Entrada sem polarização.");
     if (routing && !nodes.isEmpty()) impact << i18n("Marque os conectores de referência na ordem dos canais dos PCMs. Confira cada contato.");
-    if (id==42 || id==49 || id==81 || id==85) impact << i18n("Use sinais simultâneos contínuos de 400, 500, 600 Hz e assim por diante, um por entrada. Registre as frequências na ordem das entradas.");
+    if (id==42 || id==49 || id==81 || id==85) impact << i18n("Aplique um tom contínuo diferente em cada entrada, de 400 a 1100 Hz em passos de 100 Hz. Depois selecione a frequência de cada entrada.");
     if (id==46) impact << i18n("Escolha dois jacks com a mesma origem para mutes complementares.");
     return {{"token",ticket(id)},{"probeBudget",probeBudget},{"id",id},{"name",check->name},{"criterion",check->criterion},
-        {"beeps",hasBeeps(id)},
+        {"beeps",hasBeeps(id)},{"form",manualOnly(id)?answerForm(id).view():QVariantMap{}},
         {"reason",reason},{"manual",manualOnly(id)},{"pcm",pcm},{"pcms",pcms},{"capture",needsCapture(id)},
         {"impact",impact.join("\n")},{"optionalCapture",optionalCapture(id)},{"nodes",(needsHelper(id) && !recover) || routing?nodes:QStringList{}},
         {"guide",check->mode==Mode::Guided},{"pins",pins.join("\n")}};
@@ -394,26 +398,29 @@ void AnalysisController::finished()
         Q_EMIT beepLevelChanged();
     }
     clock.stop();
-    bool askNow = false;
+    QVariantMap form;
     for (auto &value : results) {
         auto m = value.toMap();
         if (m["id"]!=id) continue;
         notice = m["answer"].toString().left(320);
         if (check && check->mode==Mode::Guided && m["state"]==Partial && !abortTest &&
             (m.contains("expected") || needsCapture(id))) {
+            auto questions=answerForm(id,m);
+            if (questions.rows.isEmpty()) continue;
             response = m;
-            askNow = true;
+            form = questions.view();
             m.remove("expected");
+            m.remove("slotsByJack");
             value = m;
-            notice = i18n("Fluxos encerrados. Registre sua observação.");
+            notice = i18n("Teste encerrado. Selecione as opções que correspondem ao que você observou.");
         }
     }
     save(results);
-    if (askNow) Q_EMIT ask(id,ticket(id));
+    if (!form.isEmpty()) Q_EMIT ask(id,ticket(id),form);
     Q_EMIT refreshGraph();
     if (active) read();
 }
-void AnalysisController::answer(int id,QString token,QString text,bool skip,QString contacts)
+void AnalysisController::answer(int id,QString token,QVariantList choices,bool skip,QVariantList contacts)
 {
     const auto *check = findCheck(id);
     if (testing() || index()<0 || !check || check->mode==Mode::Automatic) return;
@@ -422,38 +429,16 @@ void AnalysisController::answer(int id,QString token,QString text,bool skip,QStr
         Q_EMIT changed();
         return;
     }
-    if (!skip && text.trimmed().isEmpty()) return;
     auto m = response;
     if (skip || manualOnly(id)) {
-        const int count = text.toInt();
-        if (!skip && (count<1 || count>256)) return;
-        m = observation(current(),id,skip?Skipped:Done,skip?Unknown:Physical,i18n("Relato manual"),
-            skip?i18n("Pulado pela pessoa."):QString::number(count),QUuid::createUuid().toString());
-        m["manual"] = !skip;
-        if (!skip) m["count"]=count;
-        notice = skip?i18n("Etapa pulada."):i18n("Observação registrada.");
-    } else {
-        if (m.value("id")!=id) return;
-        m["measurement"] = m["answer"];
-        auto expected = m.take("expected").toString();
-        bool match = !expected.isEmpty() && expected==text.simplified().remove(' ');
-        if (!m["targets"].toStringList().isEmpty()) m["answer"] = m["answer"].toString()+"\n"+m["targets"].toStringList().join(", ");
-        notice = expected.isEmpty()?i18n("Relato registrado. Confira a medição."):
-            i18n("Esperado %1 · observado %2 · %3",expected,text.left(100),match?i18n("Coincide"):i18n("Divergência ou dúvida"));
-        m["answer"] = m["answer"].toString()+"\n"+notice+"\n"+text.left(1000);
-        m["manual"] = true;
-        bool sufficient = (id==21 || id==43) ? m["channels"].toInt()==2 :
-            id==82 ? m["channels"].toInt()>=1 : id==84 ? m["channels"].toInt()>=2 : m["verified"].toInt()>0;
-        if (match && sufficient) {
-            if ((id==82 || id==81 || id==49) && !contacts.isEmpty()) {
-                auto parts=contacts.left(1024).split(',',Qt::SkipEmptyParts);
-                for (auto &part : parts) part=part.trimmed();
-                if (parts.size()==m[id==82?"channels":"verified"].toInt() && !parts.contains("")) m["contacts"]=parts;
-            }
-            m["count"] = m["verified"];
-            m["state"] = Done;
-            m["proof"] = Physical;
-        }
+        m = observation(current(),id,Skipped,Unknown,i18n("Conferência manual"),
+            i18n("Pulado pela pessoa."),QUuid::createUuid().toString());
+        notice=i18n("Etapa pulada.");
+    } else if (m.value("id")!=id) return;
+    if (!skip && !answerForm(id,m).record(m,choices,contacts,notice)) {
+        notice=i18n("Seleção inválida ou incompleta.");
+        Q_EMIT changed();
+        return;
     }
     response.clear();
     save({m});
